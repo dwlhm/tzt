@@ -1,5 +1,6 @@
 package editor
 
+import "core:slice"
 import "core:unicode/utf8"
 import "tzt:glyph"
 import "tzt:layout"
@@ -177,9 +178,29 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		if last && end >= view.selection[0] && end < view.selection[1] && text_col + column < max_col {
 			screen.put(&e.display, screen_row, text_col + column, " ", 1, e.theme.selection)
 		}
+		if last && d != nil do _draw_notes(e, d, line, screen_row, text_col + column, max_col)
 		below, ok := layout.row_below(f, start)
 		if !ok do break
 		start = below
+	}
+}
+
+// Blank columns before a line's note.
+@(private)
+NOTE_GAP :: 2
+
+// _draw_notes draws what the current note layers say about line from column on.
+@(private)
+_draw_notes :: proc(e: ^Editor, d: ^Document, line, row, column, max_col: int) {
+	column := column
+	for &layer in d.notes {
+		if layer.version != d.version do continue
+		i, found := slice.binary_search_by(layer.notes[:], line, proc(note: Line_Note, line: int) -> slice.Ordering {
+			return slice.cmp(note.line, line)
+		})
+		if !found do continue
+		note := &layer.notes[i]
+		column = _draw_line(e, row, column + NOTE_GAP, note.text, note.style, max_col)
 	}
 }
 
@@ -264,11 +285,12 @@ _draw_cluster :: proc(e: ^Editor, row, left, column, max_col: int, cluster: []u8
 	return shape.cells
 }
 
-// _draw_line draws one line of plain text and returns the column after it.
+// _draw_line draws one line of plain text up to max_col and returns the column
+// after what it drew.
 @(private)
 _draw_line :: proc(e: ^Editor, row, column: int, text: string, style: screen.Style, max_col: int) -> int {
 	column := column
-	for rest := text; len(rest) > 0; {
+	for rest := text; len(rest) > 0 && column < max_col; {
 		_, size := utf8.decode_rune(rest)
 		size = max(size, 1)
 		column += _draw_cluster(e, row, 0, column, max_col, transmute([]u8)rest[:size], style)

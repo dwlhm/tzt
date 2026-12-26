@@ -52,6 +52,7 @@ Document :: struct {
 	then_quit:    bool, // when saving is done
 	view:         View,
 	layers:       [dynamic]Span_Layer,
+	notes:        [dynamic]Note_Layer,
 	hook_version: u64,
 }
 
@@ -341,6 +342,8 @@ _free_document :: proc(d: ^Document) {
 		delete(layer.spans)
 	}
 	delete(d.layers)
+	for &layer in d.notes do _free_note_layer(&layer)
+	delete(d.notes)
 	buffer.destroy(&d.buffer)
 	delete(d.path)
 	free(d)

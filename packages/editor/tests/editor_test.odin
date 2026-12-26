@@ -203,6 +203,8 @@ a_warm_key_does_not_allocate :: proc(t: ^testing.T) {
 	testkit.start(&k, 50, 160)
 	defer testkit.stop(&k)
 	testkit.put(&k, strings.repeat("\tvalue := call(argument, 10) // comment\n", 5000, context.temp_allocator))
+	d := k.e.current
+	testing.expect(t, editor.set_notes(d, "note", d.version, {{0, "one", {}}, {20, "two", {}}, {300, "three", {}}}))
 	round :: proc(k: ^testkit.Kit) {
 		for _ in 0 ..< 200 {
 			testkit.send(k, "j")
@@ -356,6 +358,65 @@ spans_version_merge_and_render :: proc(t: ^testing.T) {
 	editor.clear_spans(d, "syntax")
 	editor.clear_spans(d, "diag")
 	testing.expect_value(t, len(d.layers), 0)
+}
+
+@(test)
+notes_version_render_and_clip :: proc(t: ^testing.T) {
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+
+	// 30 columns, 2 of them gutter: the third line wraps after 28.
+	d := e.current
+	editor.insert(&e, 0, 0, "ab\n\n0123456789012345678901234567XY\nend")
+	v := d.version
+	style := editor.Style{fg = 3, attrs = {.Italic}}
+
+	testing.expect(t, !editor.set_notes(d, "n", v - 1, {{0, "old", style}}), "stale notes are rejected")
+	testing.expect(t, !editor.set_notes(nil, "n", v, {}))
+	testing.expect_value(t, len(d.notes), 0)
+
+	// The kernel keeps its own copy of the text.
+	text := [?]u8{'h', 'e', 'y'}
+	testing.expect(t, editor.set_notes(d, "n", v, {{0, string(text[:]), style}, {1, "empty line", style}, {2, "wrapped", style}, {99, "nowhere", style}}))
+	text = 'x'
+	testing.expect_value(t, row(&e, 0), "| ab  hey")
+	testing.expect_value(t, e.display.next[6].style, style)
+	testing.expect_value(t, e.display.next[5].style, editor.Style{})
+	testing.expect_value(t, row(&e, 1), "|   empty line")
+	testing.expect_value(t, row(&e, 2), "| 0123456789012345678901234567")
+	testing.expect_value(t, row(&e, 3), "  XY  wrapped")
+	testing.expect_value(t, row(&e, 4), "| end")
+
+	// A second layer follows the first.
+	testing.expect(t, editor.set_notes(d, "m", v, {{0, "you", {}}}))
+	testing.expect_value(t, row(&e, 0), "| ab  hey  you")
+	editor.clear_notes(d, "m")
+
+	// Replacing keeps one layer. Text ends at the edge, and a wide character
+	// that would cross it is left out.
+	testing.expect(t, editor.set_notes(d, "n", v, {{0, "012345678901234567890123456789", style}, {1, "0123456789012345678901234漢z", style}}))
+	testing.expect_value(t, len(d.notes), 1)
+	testing.expect_value(t, row(&e, 0), "| ab  012345678901234567890123")
+	testing.expect_value(t, row(&e, 1), "|   0123456789012345678901234")
+
+	// In a split the edge is the pane's, not the screen's.
+	editor.split(&e, vertical = true)
+	first := e.root_pane.first.pane.rect
+	digits := "0123456789"
+	want := fmt.tprintf("| ab  %s│", digits[:first.cols - 6])
+	testing.expectf(t, strings.has_prefix(row(&e, 0), want), "%q should start with %q", row(&e, 0), want)
+	editor.only_pane(&e)
+
+	// An edit hides notes made for the older text.
+	editor.insert(&e, 0, 0, "c")
+	testing.expect_value(t, row(&e, 0), "| cab")
+
+	editor.clear_notes(d, "n")
+	editor.clear_notes(d, "n")
+	testing.expect_value(t, len(d.notes), 0)
+	// What is still set when the document goes away is freed with it.
+	testing.expect(t, editor.set_notes(d, "left", d.version, {{0, "over", style}}))
 }
 
 @(private = "file")

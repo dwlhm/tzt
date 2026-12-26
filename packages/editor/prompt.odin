@@ -17,17 +17,26 @@ Prompt :: struct {
 	label:    string,
 	text:     [dynamic]u8,
 	submit:   proc(e: ^Editor, data: rawptr, text: string),
+	complete: proc(e: ^Editor, data: rawptr, text: string) -> string, // for Tab; nil: Tab does nothing
 	data:     rawptr,
 	history:  map[string]Prompt_History,
 	browsing: int, // index into current label history, or len(entries) for draft
 	draft:    [dynamic]u8,
 }
 
-ask :: proc(e: ^Editor, label: string, data: rawptr, submit: proc(e: ^Editor, data: rawptr, text: string)) {
+// ask opens the prompt. complete returns the longer text for Tab, valid until
+// temporary memory is freed, or "" when it has none.
+ask :: proc(
+	e: ^Editor,
+	label: string,
+	data: rawptr,
+	submit: proc(e: ^Editor, data: rawptr, text: string),
+	complete: proc(e: ^Editor, data: rawptr, text: string) -> string = nil,
+) {
 	clear(&e.prompt.text)
 	clear(&e.prompt.draft)
 	e.prompt.active, e.prompt.label = true, label
-	e.prompt.data, e.prompt.submit = data, submit
+	e.prompt.data, e.prompt.submit, e.prompt.complete = data, submit, complete
 	e.prompt.browsing = _history_len(&e.prompt, label)
 }
 
@@ -115,6 +124,9 @@ _press_prompt :: proc(e: ^Editor, key: keys.Key) {
 		_history_up(e)
 	case .Down:
 		_history_down(e)
+	case .Tab:
+		if p.complete == nil do return
+		if text := p.complete(e, p.data, string(p.text[:])); text != "" do _set_prompt_text(p, text)
 	case .Enter:
 		label, text := p.label, strings.clone(string(p.text[:]), context.temp_allocator)
 		p.active = false

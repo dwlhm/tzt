@@ -295,3 +295,299 @@ auto_indent_preserves_indentation :: proc(t: ^testing.T) {
 	testkit.press(&k, "Ozero\e")
 	testing.expect_value(t, testkit.text(&k), "    zero\n    one\n")
 }
+
+@(private = "file")
+Edit_Case :: struct {
+	before, keys, after: string,
+	cursor:              int,
+}
+
+// check_edits presses each case's keys, then one u, which must undo them all.
+@(private = "file")
+check_edits :: proc(t: ^testing.T, cases: []Edit_Case, loc := #caller_location) {
+	for c in cases {
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.put(&k, c.before)
+		testkit.press(&k, c.keys)
+		testing.expectf(t, testkit.text(&k) == c.after, "%q + %q: %q, not %q", c.before, c.keys, testkit.text(&k), c.after, loc = loc)
+		at := k.e.current.view.cursor
+		testing.expectf(t, at == c.cursor, "%q + %q: cursor %d, not %d", c.before, c.keys, at, c.cursor, loc = loc)
+		testing.expectf(t, k.e.mode == "NORMAL", "%q + %q: left in %s", c.before, c.keys, k.e.mode, loc = loc)
+		if c.after == c.before do continue
+		testkit.press(&k, "u")
+		testing.expectf(t, testkit.text(&k) == c.before, "%q + %q: one u gives %q", c.before, c.keys, testkit.text(&k), loc = loc)
+	}
+}
+
+// Text and cursor are what Neovim's own gc does, except that blank lines stay
+// blank.
+@(test)
+comments_toggle_as_one_step :: proc(t: ^testing.T) {
+	check_edits(t, {
+		{"a\n  b\n\nc\n", "lgcc", "// a\n  b\n\nc\n", 0},
+		{"    abc\n", "5lgcc", "    // abc\n", 4},
+		{"  // abc\n", "4lgcc", "  abc\n", 2},
+		{"  //abc\n", "gcc", "  abc\n", 0},
+		{"//\n", "gcc", "\n", 0},
+		{"a\nb\nc\n", "2gcc", "// a\n// b\nc\n", 0},
+		{"a\nb", "9gcc", "// a\n// b", 0},
+		{"  a\n    b\n\n  c\n", "Vjjjgc", "  // a\n  //   b\n\n  // c\n", 0},
+		{"  // a\n  //b\n", "jVkgc", "  a\n  b\n", 0},
+		{"  // a\n\n  b\n", "Vjjgc", "  // // a\n\n  // b\n", 0},
+		{"\ta\n\t\tb\n", "vjgc", "\t// a\n\t// \tb\n", 0},
+		{"ab\ncd\n", "\x16jgc", "// ab\n// cd\n", 0},
+		{"a\r\n\r\n", "2gcc", "// a\r\n\r\n", 0},
+		// Nothing to comment, and an operator that gives gc up.
+		{"", "gcc", "", 0},
+		{"\n  \n", "Vjgc", "\n  \n", 0},
+		{"a b\n", "dgcw", "a b\n", 2},
+		{"a b\n", "gcw", "a b\n", 0},
+	})
+
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	testkit.put(&k, "a\nb\nc\n")
+	testkit.press(&k, "gccj.")
+	testing.expect_value(t, testkit.text(&k), "// a\n// b\nc\n")
+	testkit.press(&k, "ggVGgcgv")
+	testing.expect_value(t, testkit.text(&k), "// // a\n// // b\n// c\n")
+
+	// Too much for one key press is refused, not done in part.
+	many := strings.repeat("x\n", 3000, context.temp_allocator)
+	testkit.put(&k, many)
+	testkit.press(&k, "VGgc")
+	testing.expect(t, k.e.message.error, "3000 lines are refused")
+	testing.expect(t, testkit.text(&k) == many, "and stay as they were")
+	blank := strings.concatenate({strings.repeat(" ", 1 << 19, context.temp_allocator), "x\n"}, context.temp_allocator)
+	testkit.put(&k, blank)
+	testkit.press(&k, "gcc")
+	testing.expect(t, k.e.message.error, "endless indentation is refused")
+	testing.expect(t, testkit.text(&k) == blank, "and stays as it was")
+}
+
+@(test)
+comments_follow_the_file_name :: proc(t: ^testing.T) {
+	dir := testkit.scratch(t, "vim-comments")
+	defer testkit.discard(dir)
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	for c in ([][2]string {
+		{"a.py", "# x\n"}, {"a.sh", "# x\n"}, {"a.bash", "# x\n"}, {"a.zsh", "# x\n"}, {"a.nix", "# x\n"},
+		{"a.toml", "# x\n"}, {"a.yaml", "# x\n"}, {"a.yml", "# x\n"},
+		{"a.lua", "-- x\n"}, {"a.sql", "-- x\n"}, {"a.hs", "-- x\n"},
+		{"a.odin", "// x\n"}, {"a.rs", "// x\n"}, {"plain", "// x\n"},
+	}) {
+		testkit.write(t, dir, c[0], "x\n")
+		testkit.open(&k, strings.concatenate({dir, "/", c[0]}, context.temp_allocator))
+		testkit.press(&k, "gcc")
+		testing.expect_value(t, testkit.text(&k), c[1])
+		testkit.press(&k, "gcc")
+		testing.expect_value(t, testkit.text(&k), "x\n")
+	}
+}
+
+// Text and cursor are what Neovim does with the same keys.
+@(test)
+blocks_change_as_one_step :: proc(t: ^testing.T) {
+	check_edits(t, {
+		{"abcd\nefgh\nijkl\n", "l\x16jld", "ad\neh\nijkl\n", 1},
+		{"abcd\nefgh\nijkl\n", "jll\x16khx", "ad\neh\nijkl\n", 1},
+		{"abcd\ne\nijkl\n", "l\x16jjld", "ad\ne\nil\n", 1},
+		{"abcdef\nab\nabcdef\n", "lll\x16jjd", "abcef\nab\nabcef\n", 3},
+		{"abcd\nef\nijkl\n", "l\x16jj$d", "a\ne\ni\n", 0},
+		{"漢b\nabcd\n", "\x16jd", "b\ncd\n", 0},
+		{"abcd\nefgh\n", "lvj\x16d", "acd\negh\n", 1},
+		{"abcd\nefgh\n", "l\x16vjd", "agh\n", 1},
+		{"abcd\n", "l\x16\x16x", "acd\n", 1},
+		{"abcd\nefgh", "ll\x16j\x1b[3~", "abd\nefh", 2},
+		{"\n\n", "\x16jd", "\n\n", 0},
+		{"", "\x16d", "", 0},
+		// I, and what makes it an insert like any other.
+		{"abcd\nefgh\nijkl\n", "l\x16jjIXY\e", "aXYbcd\neXYfgh\niXYjkl\n", 1},
+		{"abcd\nefgh\n", "ll\x16jhIXY\e", "aXYbcd\neXYfgh\n", 1},
+		{"abcd\ne\nijkl\n", "l\x16jjIXY\e", "aXYbcd\neXY\niXYjkl\n", 1},
+		{"abcdef\nef\nabcdef\n", "lll\x16jjIX\e", "abcXdef\nef\nabcXdef\n", 3},
+		{"ab\n\ncd\n", "\x16jjIX\e", "Xab\nX\nXcd\n", 0},
+		{"abcd\n", "l\x16lIXY\e", "aXYbcd\n", 1},
+		{"abcd\nefgh\n", "l\x16jIx y\x17z\e", "ax zbcd\nex zfgh\n", 1},
+		{"abcd\nefgh\n", "l\x16jIab\x17c\e", "cbcd\nefgh\n", 0}, // Ctrl-w took the a before it, too
+		{"abcd\nefgh\n", "\x16jlIX\x7fY\e", "Yabcd\nYefgh\n", 0},
+		{"abcd\nefgh\n", "l\x16jI\e", "abcd\nefgh\n", 0},
+		{"abcd\nefgh\n", "l\x16jIX\rY\e", "aX\nYbcd\nefgh\n", 3},
+		{"abcd\nefgh\n", "ll\x16jI\x7fXY\e", "aXYcd\nefgh\n", 2},
+		{"漢b\nabcd\n", "l\x16jI漢\e", "漢漢b\nab漢cd\n", 3},
+	})
+
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	testkit.put(&k, "abcd\ne\nijkl\n")
+	testkit.press(&k, "l\x16")
+	testing.expect_value(t, k.e.mode, "V-BLOCK")
+	testkit.press(&k, "jjl")
+	// The rectangle is shown, and only on lines that reach it.
+	spans := layer(k.e.current, "block")
+	testing.expect_value(t, len(spans), 2)
+	if len(spans) == 2 {
+		testing.expect_value(t, [2]int{spans[0].start, spans[0].end}, [2]int{1, 3})
+		testing.expect_value(t, [2]int{spans[1].start, spans[1].end}, [2]int{8, 10})
+	}
+	testkit.press(&k, "\"+y")
+	testing.expect_value(t, string(k.e.clipboard[:]), "bc\n\njk")
+	testing.expect_value(t, k.e.current.view.cursor, 1)
+	testing.expect_value(t, k.e.mode, "NORMAL")
+	testing.expect_value(t, len(layer(k.e.current, "block")), 0)
+	testing.expect_value(t, testkit.text(&k), "abcd\ne\nijkl\n")
+
+	// d keeps what it deletes, too, and . does it again.
+	testkit.put(&k, "abcd\nefgh\n")
+	testkit.press(&k, "l\x16jdGp")
+	testing.expect_value(t, testkit.text(&k), "acd\negb\nfh\n")
+	testkit.put(&k, "abcd\nefgh\n")
+	testkit.press(&k, "l\x16jd.")
+	testing.expect_value(t, testkit.text(&k), "ad\neh\n")
+	testkit.put(&k, "abcd\nefgh\nijkl\nmnop\n")
+	testkit.press(&k, "l\x16jIX\ejj.")
+	testing.expect_value(t, testkit.text(&k), "aXbcd\neXfgh\niXjkl\nmXnop\n")
+
+	// What is not there for blocks says so and changes nothing.
+	for key in ([]string{"c", "s", ">", "<", "~", "p", "rx"}) {
+		testkit.put(&k, "abcd\nefgh\n")
+		testkit.press(&k, "l\x16jl")
+		testkit.press(&k, key)
+		testing.expectf(t, k.e.message.error, "%s on a block says nothing", key)
+		testing.expect_value(t, testkit.text(&k), "abcd\nefgh\n")
+		testkit.press(&k, "\e")
+	}
+}
+
+@(private = "file")
+layer :: proc(d: ^editor.Document, name: string) -> []editor.Span {
+	for l in d.layers do if l.name == name && l.version == d.version do return l.spans[:]
+	return nil
+}
+
+@(test)
+the_other_bracket_is_shown :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	expect :: proc(t: ^testing.T, k: ^testkit.Kit, at, first, second: int, loc := #caller_location) {
+		editor.move(k.e.current, at)
+		testkit.press(k, "\e") // settles
+		spans := layer(k.e.current, "bracket")
+		if first < 0 {
+			testing.expect_value(t, len(spans), 0, loc)
+			return
+		}
+		testing.expect_value(t, len(spans), 2, loc)
+		if len(spans) != 2 do return
+		testing.expect_value(t, spans[0], editor.Span{first, first + 1, k.e.theme.match}, loc)
+		testing.expect_value(t, spans[1], editor.Span{second, second + 1, k.e.theme.match}, loc)
+	}
+	testkit.put(&k, "f(a[(1)], {\n  x\n}) ) <b>\n")
+	expect(t, &k, 1, 1, 17)
+	expect(t, &k, 17, 1, 17)
+	expect(t, &k, 3, 3, 7)
+	expect(t, &k, 7, 3, 7)
+	expect(t, &k, 4, 4, 6)
+	expect(t, &k, 10, 10, 16)
+	expect(t, &k, 16, 10, 16)
+	expect(t, &k, 0, -1, -1)
+	expect(t, &k, 19, -1, -1) // closes nothing
+	expect(t, &k, 21, -1, -1) // < is no bracket here
+
+	// An edit moves the pair along, and another document takes it away.
+	testkit.press(&k, "0ggix\e")
+	expect(t, &k, 2, 2, 18)
+	first := k.e.current
+	editor.new_scratch(&k.e, "", {}, nil, nil)
+	testkit.press(&k, "\e")
+	testing.expect_value(t, len(layer(first, "bracket")), 0)
+	expect(t, &k, 0, -1, -1)
+
+	// The search ends 8192 bytes away, in both directions.
+	for gap in ([]int{8191, 8192}) {
+		testkit.put(&k, strings.concatenate({"(", strings.repeat("x", gap, context.temp_allocator), ")"}, context.temp_allocator))
+		far := gap + 1
+		expect(t, &k, 0, 0 if far <= 8192 else -1, far)
+		expect(t, &k, far, 0 if far <= 8192 else -1, far)
+	}
+}
+
+@(test)
+the_mouse_clicks_and_scrolls :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 12, 20) // 10 rows of text, 4 columns of gutter
+	defer testkit.stop(&k)
+	click :: proc(t: ^testing.T, k: ^testkit.Kit, keys: string, cursor: int, loc := #caller_location) {
+		editor.draw(&k.e)
+		testkit.press(k, keys)
+		testing.expect_value(t, k.e.current.view.cursor, cursor, loc)
+	}
+	d := k.e.current
+	// Row 1 and 2 hold one wrapped line, row 3 starts with a tab, row 4 is wide.
+	testkit.put(&k, "abc\n0123456789abcdefXYZ\n\tx\n漢字\n")
+	click(t, &k, "\x1b[<0;6;1M", 1)
+	click(t, &k, "\x1b[<0;6;1m", 1) // the release does nothing
+	click(t, &k, "\x1b[<0;2;1M", 0) // gutter
+	click(t, &k, "\x1b[<0;19;1M", 2) // right of the text
+	click(t, &k, "\x1b[<0;20;2M", 19) // last column
+	click(t, &k, "\x1b[<0;6;3M", 21) // the wrapped part
+	click(t, &k, "\x1b[<0;9;4M", 24) // inside the tab
+	click(t, &k, "\x1b[<0;13;4M", 25)
+	click(t, &k, "\x1b[<0;6;5M", 27) // second half of a wide character
+	click(t, &k, "\x1b[<0;7;5M", 30)
+	click(t, &k, "\x1b[<0;5;9M", 27) // below the text
+	click(t, &k, "\x1b[<0;5;11M", 27) // the status line is no text
+	click(t, &k, "\x1b[<0;5;99M", 27)
+
+	// A click ends a selection and gives up a command half typed.
+	click(t, &k, "ggvl\x1b[<0;7;1M", 2)
+	testing.expect_value(t, k.e.mode, "NORMAL")
+	testing.expect_value(t, d.view.selection, [2]int{})
+	click(t, &k, "d\x1b[<0;5;1Ml", 1)
+	testing.expect_value(t, testkit.text(&k), "abc\n0123456789abcdefXYZ\n\tx\n漢字\n")
+	testkit.press(&k, "x.")
+	testing.expect_value(t, testkit.text(&k), "a\n0123456789abcdefXYZ\n\tx\n漢字\n")
+
+	// In insert mode typing goes on where the click was, as its own undo step.
+	testkit.put(&k, "one\ntwo\n")
+	click(t, &k, "iA\x1b[<0;8;2MB\e", 8)
+	testing.expect_value(t, testkit.text(&k), "Aone\ntwoB\n")
+	testkit.press(&k, "u")
+	testing.expect_value(t, testkit.text(&k), "Aone\ntwo\n")
+	// It also ends a block insert.
+	testkit.put(&k, "one\ntwo\n")
+	click(t, &k, "\x16jIA\x1b[<0;6;1M\e", 0)
+	testing.expect_value(t, testkit.text(&k), "Aone\ntwo\n")
+
+	testkit.put(&k, strings.repeat("line\n", 50, context.temp_allocator))
+	click(t, &k, "\x1b[<65;1;1M", 15)
+	testing.expect_value(t, d.view.top, 15)
+	click(t, &k, "\x1b[<65;1;1M", 30)
+	click(t, &k, "\x1b[<0;6;2M", 36) // counted from the scrolled top
+	click(t, &k, "\x1b[<64;1;1M", 21)
+	testing.expect_value(t, d.view.top, 15)
+
+	// In a split the click also chooses the pane.
+	testkit.stop(&k)
+	k = {}
+	testkit.start(&k, 12, 41)
+	testkit.put(&k, "abc\ndef\n")
+	testkit.press(&k, ":vsplit\r")
+	right := k.e.active_pane
+	testkit.press(&k, "v")
+	click(t, &k, "\x1b[<0;6;2M", 5)
+	testing.expect(t, k.e.active_pane != right, "the left pane is active")
+	testing.expect_value(t, k.e.mode, "NORMAL")
+	testing.expect_value(t, right.pane.view.selection, [2]int{})
+	click(t, &k, "\x1b[<0;21;1M", 5) // the border
+	testing.expect(t, k.e.active_pane != right, "the border chooses nothing")
+	click(t, &k, "\x1b[<0;27;1M", 1)
+	testing.expect_value(t, k.e.active_pane, right)
+}

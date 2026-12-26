@@ -39,6 +39,10 @@ Pending_Req :: struct {
 	then_save: bool,
 }
 
+// The span and note layers diagnostics are shown in.
+@(private)
+DIAGNOSTICS_LAYER :: "diagnostics"
+
 @(private)
 Diagnostic :: struct {
 	line:     int,
@@ -272,7 +276,7 @@ stop :: proc(c: ^Client) {
 	for k in c.opened do delete(k)
 	clear(&c.opened)
 	_clear_completion(c)
-	for d in c.e.documents do editor.clear_spans(d, "diagnostics")
+	for d in c.e.documents do _clear_doc_diagnostics(d)
 	_clear_diagnostics(c)
 }
 
@@ -1217,18 +1221,25 @@ _handle_diagnostics :: proc(c: ^Client, params_val: json.Value) {
 _apply_doc_diagnostics :: proc(c: ^Client, d: ^editor.Document) {
 	diags, ok := c.diagnostics[d.path]
 	if !ok || len(diags) == 0 {
-		editor.clear_spans(d, "diagnostics")
+		_clear_doc_diagnostics(d)
 		return
 	}
 	last_line := layout.last_line(d.text)
 	spans := make([dynamic]editor.Span, 0, len(diags), context.temp_allocator)
+	notes := make([dynamic]editor.Line_Note, 0, len(diags), context.temp_allocator)
 	for dg in diags {
+		style := c.e.theme.diag_error if dg.severity == 1 else c.e.theme.diag_warn
+		if message := _first_line(dg.message); message != "" {
+			note_style := style
+			note_style.attrs += {.Italic}
+			append(&notes, editor.Line_Note{clamp(dg.line, 0, last_line), message, note_style})
+		}
 		start, end := _rope_range(d.text, last_line, dg.line, dg.col, dg.end_line, dg.end_col)
 		if end <= start do end = min(start + 1, rope.length(d.text))
 		if start >= end do continue
-		style := c.e.theme.diag_error if dg.severity == 1 else c.e.theme.diag_warn
 		append(&spans, editor.Span{start, end, style})
 	}
+	_publish_notes(d, notes[:])
 	slice.sort_by(spans[:], proc(a, b: editor.Span) -> bool { return a.start < b.start })
 	clean := make([dynamic]editor.Span, 0, len(spans), context.temp_allocator)
 	prev_end := 0
@@ -1238,7 +1249,33 @@ _apply_doc_diagnostics :: proc(c: ^Client, d: ^editor.Document) {
 		append(&clean, editor.Span{st, s.end, s.style})
 		prev_end = s.end
 	}
-	editor.set_spans(d, "diagnostics", d.version, clean[:])
+	editor.set_spans(d, DIAGNOSTICS_LAYER, d.version, clean[:])
+}
+
+// _publish_notes shows the first of notes on each line.
+@(private)
+_publish_notes :: proc(d: ^editor.Document, notes: []editor.Line_Note) {
+	slice.stable_sort_by(notes, proc(a, b: editor.Line_Note) -> bool { return a.line < b.line })
+	count := 0
+	for note in notes {
+		if count > 0 && notes[count - 1].line == note.line do continue
+		notes[count] = {note.line, fmt.tprintf("● %s", note.text), note.style}
+		count += 1
+	}
+	editor.set_notes(d, DIAGNOSTICS_LAYER, d.version, notes[:count])
+}
+
+@(private)
+_clear_doc_diagnostics :: proc(d: ^editor.Document) {
+	editor.clear_spans(d, DIAGNOSTICS_LAYER)
+	editor.clear_notes(d, DIAGNOSTICS_LAYER)
+}
+
+// _first_line returns the first line of s that is not blank, trimmed.
+@(private)
+_first_line :: proc(s: string) -> string {
+	line, _, _ := strings.partition(strings.trim_space(s), "\n")
+	return strings.trim_space(line)
 }
 
 @(private)

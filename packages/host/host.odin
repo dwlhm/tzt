@@ -19,11 +19,12 @@ ESCAPE_MS :: 25
 @(private)
 INITIAL_WAIT_MS :: 2
 
-// Alternate screen, kitty keys (so Escape is never ambiguous), bracketed paste.
+// Alternate screen, kitty keys (so Escape is never ambiguous), bracketed paste,
+// mouse buttons reported in SGR form.
 @(private)
-ENTER :: "\x1b[?1049h\x1b[>1u\x1b[?2004h"
+ENTER :: "\x1b[?1049h\x1b[>1u\x1b[?2004h\x1b[?1000h\x1b[?1006h"
 @(private)
-LEAVE :: "\x1b[?2004l\x1b[<u\x1b[0 q\x1b[?25h\x1b[?1049l"
+LEAVE :: "\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[<u\x1b[0 q\x1b[?25h\x1b[?1049l"
 
 @(private)
 IN :: posix.FD(0)

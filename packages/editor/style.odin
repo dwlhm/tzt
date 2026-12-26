@@ -1,7 +1,8 @@
 package editor
 
-// Themes and versioned span styling layers for documents.
+// Themes and versioned layers of span styling and line notes for documents.
 
+import "core:slice"
 import "core:strings"
 import "tzt:screen"
 
@@ -89,6 +90,18 @@ Span_Layer :: struct {
 	spans:   [dynamic]Span,
 }
 
+Line_Note :: struct {
+	line:  int,
+	text:  string,
+	style: screen.Style,
+}
+
+Note_Layer :: struct {
+	name:    string,
+	version: u64,
+	notes:   [dynamic]Line_Note,
+}
+
 // set_spans replaces layer's spans on d if version matches d.version.
 set_spans :: proc(d: ^Document, layer: string, version: u64, spans: []Span) -> bool {
 	if d == nil || version != d.version do return false
@@ -115,4 +128,52 @@ clear_spans :: proc(d: ^Document, layer: string) {
 		ordered_remove(&d.layers, i)
 		return
 	}
+}
+
+// set_notes replaces layer's notes on d if version matches d.version. notes
+// must be sorted by line; their text is copied. Of several notes on one line
+// only the first is shown.
+set_notes :: proc(d: ^Document, layer: string, version: u64, notes: []Line_Note) -> bool {
+	if d == nil || version != d.version do return false
+	sorted := slice.is_sorted_by(notes, proc(a, b: Line_Note) -> bool { return a.line < b.line })
+	assert(sorted, "editor: notes are not sorted by line")
+	i := _note_layer(d, layer)
+	if i < 0 {
+		i = len(d.notes)
+		append(&d.notes, Note_Layer{name = strings.clone(layer)})
+	}
+	target := &d.notes[i]
+	target.version = version
+	_drop_notes(target)
+	for note in notes do append(&target.notes, Line_Note{note.line, strings.clone(note.text), note.style})
+	return true
+}
+
+// clear_notes removes layer from d and frees its storage.
+clear_notes :: proc(d: ^Document, layer: string) {
+	if d == nil do return
+	i := _note_layer(d, layer)
+	if i < 0 do return
+	_free_note_layer(&d.notes[i])
+	ordered_remove(&d.notes, i)
+}
+
+// _note_layer returns the index of the layer called name, -1 if there is none.
+@(private)
+_note_layer :: proc(d: ^Document, name: string) -> int {
+	for layer, i in d.notes do if layer.name == name do return i
+	return -1
+}
+
+@(private)
+_drop_notes :: proc(layer: ^Note_Layer) {
+	for note in layer.notes do delete(note.text)
+	clear(&layer.notes)
+}
+
+@(private)
+_free_note_layer :: proc(layer: ^Note_Layer) {
+	_drop_notes(layer)
+	delete(layer.notes)
+	delete(layer.name)
 }

@@ -3,6 +3,7 @@ package vim
 // Vim's grammar on the editor's public API: counts, operators, motions, text
 // objects, visual selection, registers and the dot command.
 
+import "core:path/filepath"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -19,15 +20,31 @@ Mode :: enum {
 	Insert,
 	Visual,
 	Visual_Line,
+	Visual_Block,
 }
 
 @(private)
 MODE_NAMES := [Mode]string {
-	.Normal      = "NORMAL",
-	.Insert      = "INSERT",
-	.Visual      = "VISUAL",
-	.Visual_Line = "V-LINE",
+	.Normal       = "NORMAL",
+	.Insert       = "INSERT",
+	.Visual       = "VISUAL",
+	.Visual_Line  = "V-LINE",
+	.Visual_Block = "V-BLOCK",
 }
+
+// END_COLUMN is the wanted column after $: the end of every line.
+@(private)
+END_COLUMN :: max(int) / 2
+
+// WHEEL_ROWS is how far one notch of the mouse wheel scrolls.
+@(private)
+WHEEL_ROWS :: 3
+
+// The span layers this feature draws with.
+@(private)
+BLOCK_LAYER :: "block"
+@(private)
+BRACKET_LAYER :: "bracket"
 
 @(private)
 JUMP_MAX :: 100
@@ -41,13 +58,32 @@ Position :: struct {
 	offset: int,
 }
 
+// Block is the rectangle of a block selection: whole lines first to last,
+// and in each the characters that touch the columns left to right.
+@(private)
+Block :: struct {
+	first, last: int,
+	left, right: int,
+}
+
+// Block_Insert remembers an insert that Escape repeats on the lines below.
+@(private)
+Block_Insert :: struct {
+	active: bool,
+	at:     int, // where it began
+	column: int, // of at
+	below:  int, // how many lines follow
+	size:   int, // of the document when it began
+}
+
 Vim :: struct {
 	mode:          Mode,
 	count:         int, // 0: none typed
 	operator:      rune, // d c y > <, or 0
 	op_count:      int, // the count typed before the operator
-	waiting:       rune, // the key that needs one more: g f F t T r z i a " m ' ` q @
+	waiting:       rune, // the key that needs one more: g f F t T r z i a " m ' ` q @, c for gc
 	anchor:        int, // where the visual selection began
+	block_insert:  Block_Insert,
 	last_find:     Find,
 	clipboard:     bool, // this command names the "+ register
 	register:      ^rope.Node,
@@ -111,6 +147,7 @@ press :: proc(e: ^editor.Editor, data: rawptr, key: keys.Key) {
 		press(e, v, {char = key.char})
 		return
 	}
+	if _mouse_key(e, v, key) do return
 	document, version := e.current, e.current.version
 	was_recording := v.macro_reg
 	if !v.repeating {
@@ -151,14 +188,45 @@ _is_escape :: proc(key: keys.Key) -> bool {
 _escape :: proc(e: ^editor.Editor, v: ^Vim) {
 	d := e.current
 	if v.mode == .Insert {
+		repeated := _repeat_below(e, v) // still part of the insert's undo step
 		buffer.group_end(&d.buffer)
 		t := text_of(e)
-		if d.view.cursor > layout.text_start(t.flow, line_of(&t, d.view.cursor)) {
+		if !repeated && d.view.cursor > layout.text_start(t.flow, line_of(&t, d.view.cursor)) {
 			editor.move(d, glyph.prev(d.text, d.view.cursor))
 		}
 	}
 	_reset(v)
 	_set_mode(e, v, .Normal)
+}
+
+// _mouse_key handles the mouse and reports whether key was one. A place on
+// the screen means nothing later, so neither . nor macros record it.
+@(private)
+_mouse_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) -> bool {
+	d := e.current
+	#partial switch key.name {
+	case .Mouse_Scroll_Up:
+		editor.scroll(e, -WHEEL_ROWS)
+	case .Mouse_Scroll_Down:
+		editor.scroll(e, WHEEL_ROWS)
+	case .Mouse_Click:
+		// The pane that is left must not keep showing a selection.
+		d.view.selection = {}
+		if !editor.click_at(e, key.row, key.col) do return true
+		if v.mode != .Insert do _set_mode(e, v, .Normal)
+	case:
+		return false
+	}
+	_reset(v)
+	v.block_insert = {}
+	#partial switch v.mode {
+	case .Insert: // a move ends the undo step
+		buffer.group_end(&d.buffer)
+		buffer.group_begin(&e.current.buffer)
+	case .Normal: // the command half typed was given up
+		_forget_keys(&v.recording)
+	}
+	return true
 }
 
 @(private)
@@ -175,8 +243,15 @@ _set_mode :: proc(e: ^editor.Editor, v: ^Vim, mode: Mode) {
 	if mode == .Insert do buffer.group_begin(&e.current.buffer)
 }
 
+// _select starts a visual mode, changes to it from another one, or ends it.
+@(private)
+_select :: proc(e: ^editor.Editor, v: ^Vim, mode: Mode) {
+	if v.mode == .Normal do v.anchor = e.current.view.cursor
+	_set_mode(e, v, .Normal if v.mode == mode else mode)
+}
+
 // _settle keeps the cursor on a character outside insert mode and shows the
-// selection.
+// selection and the bracket that belongs to the one under the cursor.
 @(private)
 _settle :: proc(e: ^editor.Editor, data: rawptr) {
 	v := (^Vim)(data)
@@ -192,6 +267,101 @@ _settle :: proc(e: ^editor.Editor, data: rawptr) {
 		start, end, _ = _selected(e, v, &t)
 		d.view.selection = {start, end}
 	}
+	_show_block(e, v, &t)
+	_show_brackets(e, d)
+	if e.previous != nil && e.previous != d {
+		_show(e.previous, BLOCK_LAYER, nil)
+		_show(e.previous, BRACKET_LAYER, nil)
+	}
+}
+
+// _show replaces the spans of layer. A layer left empty keeps its memory, so
+// a cursor that crosses brackets does not allocate each time.
+@(private)
+_show :: proc(d: ^editor.Document, layer: string, spans: []editor.Span) {
+	if len(spans) > 0 {
+		editor.set_spans(d, layer, d.version, spans)
+		return
+	}
+	for &existing in d.layers do if existing.name == layer do clear(&existing.spans)
+}
+
+// MAX_BRACKET_SCAN is how far from the cursor the other bracket is looked for.
+@(private)
+MAX_BRACKET_SCAN :: 8192
+
+@(private)
+_show_brackets :: proc(e: ^editor.Editor, d: ^editor.Document) {
+	at := d.view.cursor
+	b := Bytes{text = d.text}
+	c := byte_at(&b, at)
+	for pair in PAIRS[:3] {
+		if c != pair[0] && c != pair[1] do continue
+		from, to := at, min(at + MAX_BRACKET_SCAN + 1, rope.length(d.text))
+		if c == pair[1] do from, to = max(at - MAX_BRACKET_SCAN, 0), at + 1
+		near := rope.slice(&e.pool, d.text, from, to)
+		defer rope.release(&e.pool, near)
+		other, ok := other_end(near, at - from, pair)
+		if !ok do break
+		other += from
+		first, second := min(at, other), max(at, other)
+		style := e.theme.match
+		_show(d, BRACKET_LAYER, {{first, first + 1, style}, {second, second + 1, style}})
+		return
+	}
+	_show(d, BRACKET_LAYER, nil)
+}
+
+// _show_block shows the block selection on the lines that can be on screen.
+@(private)
+_show_block :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text) {
+	d := e.current
+	if v.mode != .Visual_Block {
+		_show(d, BLOCK_LAYER, nil)
+		return
+	}
+	block := _block(e, v, t)
+	// Wherever drawing scrolls to, the cursor's row is in view.
+	row, rows := layout.row_start(t.flow, d.view.cursor), editor.text_rows(e)
+	first := max(block.first, line_of(t, layout.rows_from(t.flow, row, -rows)))
+	last := min(block.last, line_of(t, layout.rows_from(t.flow, row, rows)))
+	spans := make([dynamic]editor.Span, context.temp_allocator)
+	for line in first ..= last {
+		start, end := _block_range(t, block, line)
+		if end > start do append(&spans, editor.Span{start, end, e.theme.selection})
+	}
+	_show(d, BLOCK_LAYER, spans[:])
+}
+
+@(private)
+_block :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text) -> (block: Block) {
+	cells :: proc(t: ^Text, at: int) -> (left, right: int) {
+		left = layout.column(t.flow, at)
+		right = left
+		if at < line_end(t, line_of(t, at)) do right = max(layout.column(t.flow, after(t, at)) - 1, left)
+		return
+	}
+	view := &e.current.view
+	v.anchor = min(v.anchor, rope.length(t.flow.text))
+	from, to := line_of(t, v.anchor), line_of(t, view.cursor)
+	block.first, block.last = min(from, to), max(from, to)
+	left, right := cells(t, v.anchor)
+	block.left, block.right = cells(t, view.cursor)
+	block.left, block.right = min(block.left, left), max(block.right, right)
+	if view.column_known && view.wanted_column >= END_COLUMN do block.right = END_COLUMN
+	return
+}
+
+// _block_range returns the bytes of line inside block, none if it is too
+// short. A character that is partly inside counts as inside.
+@(private)
+_block_range :: proc(t: ^Text, block: Block, line: int) -> (start, end: int) {
+	stop := line_end(t, line)
+	start = layout.at_column(t.flow, line, block.left)
+	if start >= stop do return stop, stop
+	end = layout.at_column(t.flow, line, block.right)
+	if end < stop do end = after(t, end)
+	return
 }
 
 @(private)
@@ -313,7 +483,7 @@ _motion :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) -> (m: Moti
 		m.at, ok = first_nonblank(t, line), true
 	case c == '$' || key.name == .End:
 		target := min(line + count - 1, layout.last_line(t.flow.text))
-		m = {at = line_end(t, target), kind = .Exclusive, keeps_column = true, wanted_column = max(int) / 2}
+		m = {at = line_end(t, target), kind = .Exclusive, keeps_column = true, wanted_column = END_COLUMN}
 		ok = true
 	case c == 'G':
 		last := layout.last_line(t.flow.text)
@@ -439,6 +609,20 @@ _waited :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 			editor.run(e, "lsp-fix")
 			_reset(v)
 			return
+		}
+		if c == 'c' && v.operator == 0 {
+			if v.mode == .Normal {
+				v.waiting = 'c'
+				return
+			}
+			start, end, _ := _selected(e, v, &t)
+			_set_mode(e, v, .Normal)
+			_toggle_comment(e, &t, line_of(&t, start), line_of(&t, max(end - 1, start)), start)
+		}
+	case 'c':
+		if c == 'c' {
+			line := line_of(&t, d.view.cursor)
+			_toggle_comment(e, &t, line, min(line + _count(v) - 1, layout.last_line(d.text)), d.view.cursor)
 		}
 	case 'm':
 		if c < 'a' || c > 'z' {
@@ -574,8 +758,14 @@ _operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Ki
 
 @(private)
 _yank :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, start, end: int, linewise: bool) {
+	_keep(e, v, rope.slice(v.pool, text, start, end), linewise)
+}
+
+// _keep puts text, which it takes ownership of, in the register.
+@(private)
+_keep :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, linewise: bool) {
 	rope.release(v.pool, v.register)
-	v.register = rope.slice(v.pool, text, start, end)
+	v.register = text
 	v.linewise = linewise
 	if !v.clipboard do return
 	size := rope.length(v.register)
@@ -592,6 +782,14 @@ _yank :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, start, end: int, lin
 CLIPBOARD_MAX :: 1 << 20
 
 @(private)
+_append_text :: proc(v: ^Vim, to: ^^rope.Node, more: ^rope.Node) {
+	size := rope.length(to^)
+	longer := rope.splice(v.pool, to^, size, size, more)
+	rope.release(v.pool, to^)
+	to^ = longer
+}
+
+@(private)
 _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 	if v.register == nil {
 		editor.fail(e, "Nothing to paste")
@@ -601,18 +799,12 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 	text := d.text
 	pasted: ^rope.Node
 	defer rope.release(v.pool, pasted)
-	append_text :: proc(v: ^Vim, to: ^^rope.Node, more: ^rope.Node) {
-		size := rope.length(to^)
-		longer := rope.splice(v.pool, to^, size, size, more)
-		rope.release(v.pool, to^)
-		to^ = longer
-	}
 	newline := rope.from_bytes(v.pool, {'\n'})
 	defer rope.release(v.pool, newline)
 	ends_line := rope.line_of(v.register, rope.length(v.register) - 1) < rope.line_of(v.register, rope.length(v.register))
 	for _ in 0 ..< min(_count(v), 1000) {
-		append_text(v, &pasted, v.register)
-		if v.linewise && !ends_line do append_text(v, &pasted, newline)
+		_append_text(v, &pasted, v.register)
+		if v.linewise && !ends_line do _append_text(v, &pasted, newline)
 	}
 	if !v.linewise {
 		line := line_of(t, d.view.cursor)
@@ -627,7 +819,7 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 	if below && at == rope.length(text) && at > 0 && rope.line_end(text, line - 1) == at || rope.length(text) == 0 && below {
 		// After a last line without a break: the break moves to the front.
 		with_break := rope.retain(newline)
-		append_text(v, &with_break, pasted)
+		_append_text(v, &with_break, pasted)
 		trimmed := rope.slice(v.pool, with_break, 0, rope.length(with_break) - 1)
 		rope.release(v.pool, with_break)
 		rope.release(v.pool, pasted)
@@ -689,16 +881,91 @@ _toggle_case :: proc(e: ^editor.Editor, t: ^Text, start, end: int) {
 	editor.insert(e, start, start + size, strings.to_string(b))
 }
 
-// SHIFT_LINES bounds how many lines > and J touch in one key press.
+// SHIFT_LINES bounds how many lines >, J, gc and a block touch in one key press.
 @(private)
 SHIFT_LINES :: 2000
 
 @(private)
-_shift :: proc(e: ^editor.Editor, t: ^Text, first, last: int, right: bool) {
-	if last - first >= SHIFT_LINES {
-		editor.fail(e, "Too many lines at once (at most %d)", SHIFT_LINES)
+_few_lines :: proc(e: ^editor.Editor, first, last: int) -> bool {
+	if last - first < SHIFT_LINES do return true
+	editor.fail(e, "Too many lines at once (at most %d)", SHIFT_LINES)
+	return false
+}
+
+@(private)
+_comment_token :: proc(path: string) -> string {
+	switch filepath.ext(path) {
+	case ".py", ".sh", ".bash", ".zsh", ".nix", ".toml", ".yaml", ".yml":
+		return "#"
+	case ".lua", ".sql", ".hs":
+		return "--"
+	}
+	return "//"
+}
+
+// COMMENT_SCAN_MAX bounds the indentation gc reads in one key press.
+@(private)
+COMMENT_SCAN_MAX :: 1 << 18
+
+// _toggle_comment uncomments the lines if all of them are comments, and else
+// comments them where the least indented one starts. Blank lines do not count
+// and stay as they are.
+@(private)
+_toggle_comment :: proc(e: ^editor.Editor, t: ^Text, first, last, cursor: int) {
+	if !_few_lines(e, first, last) do return
+	starts_with :: proc(b: ^Bytes, at: int, token: string) -> bool {
+		for i in 0 ..< len(token) do if byte_at(b, at + i) != token[i] do return false
+		return true
+	}
+	Line :: struct {
+		start, text: int, // text: after the indentation
+	}
+	token := _comment_token(e.current.path)
+	b := Bytes{text = t.flow.text}
+	filled := make([dynamic]Line, context.temp_allocator)
+	indent, commented, left := max(int), true, COMMENT_SCAN_MAX
+	for line in first ..= last {
+		start, end := layout.text_start(t.flow, line), line_end(t, line)
+		at := start
+		blanks: for ; at < end; at += 1 {
+			switch byte_at(&b, at) {
+			case ' ', '\t', '\r':
+			case:
+				break blanks
+			}
+			if left == 0 {
+				editor.fail(e, "Too much indentation to look through")
+				return
+			}
+			left -= 1
+		}
+		if at == end do continue
+		append(&filled, Line{start, at})
+		indent = min(indent, at - start)
+		commented &&= starts_with(&b, at, token)
+	}
+	if len(filled) == 0 {
+		editor.move(e.current, cursor)
 		return
 	}
+
+	node := rope.from_bytes(&e.pool, transmute([]u8)strings.concatenate({token, " "}, context.temp_allocator))
+	defer rope.release(&e.pool, node)
+	edits := make([]buffer.Edit, len(filled), context.temp_allocator)
+	for line, i in filled {
+		if commented {
+			end := line.text + len(token)
+			edits[i] = {line.text, end + int(byte_at(&b, end) == ' '), nil}
+		} else {
+			edits[i] = {line.start + indent, line.start + indent, node}
+		}
+	}
+	editor.change_all(e, edits, min(cursor, filled[0].text))
+}
+
+@(private)
+_shift :: proc(e: ^editor.Editor, t: ^Text, first, last: int, right: bool) {
+	if !_few_lines(e, first, last) do return
 	unit := _indent_unit(t, first)
 	node := rope.from_bytes(&e.pool, transmute([]u8)unit)
 	defer rope.release(&e.pool, node)
@@ -829,8 +1096,7 @@ _action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) {
 		editor.insert(e, start, start, "\n")
 		editor.insert(e, start, start, indent)
 	case 'v', 'V':
-		v.anchor = cursor
-		_set_mode(e, v, .Visual if c == 'v' else .Visual_Line)
+		_select(e, v, .Visual if c == 'v' else .Visual_Line)
 	case 'p', 'P':
 		_paste(e, v, t, c == 'p')
 	case 'J':
@@ -1043,6 +1309,8 @@ _control_action :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key, count: int) {
 		editor.scroll(e, max(rows / 2, 1))
 	case key.char == 'u':
 		editor.scroll(e, -max(rows / 2, 1))
+	case key.char == 'v':
+		_select(e, v, .Visual_Block)
 	case key.char == 'r':
 		_history(e, v, count, buffer.redo, "Nothing to redo")
 	case key.char == 'h':
@@ -1114,14 +1382,17 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) {
 	c := key.char if key.name == .Char && key.mods == {} else 0
 	if key.name == .Delete do c = 'x'
 	if kind == .Linewise do end = max(end - 1, start)
+	if v.mode == .Visual_Block && _block_action(e, v, t, c) {
+		_reset(v)
+		return
+	}
 	switch c {
 	case 'd', 'x', 'c', 's', 'y', '>', '<':
 		v.operator = 'd' if c == 'x' else 'c' if c == 's' else c
 		_operate(e, v, t, start, end, kind)
 		return
 	case 'v', 'V':
-		mode := Mode.Visual if c == 'v' else .Visual_Line
-		_set_mode(e, v, .Normal if v.mode == mode else mode)
+		_select(e, v, .Visual if c == 'v' else .Visual_Line)
 	case 'o':
 		old := d.view.cursor
 		editor.move(d, v.anchor)
@@ -1155,6 +1426,78 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) {
 		editor.run(e, "command-line")
 	}
 	_reset(v)
+}
+
+// _block_action does what a key means for a rectangle only, and reports
+// whether it was such a key.
+@(private)
+_block_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, c: rune) -> bool {
+	switch c {
+	case 'd', 'x', 'y', 'I':
+	case 'c', 's', '>', '<', '~', 'p':
+		editor.fail(e, "%c does not work on a block", c)
+		return true
+	case:
+		return false
+	}
+	d := e.current
+	block := _block(e, v, t)
+	if !_few_lines(e, block.first, block.last) do return true
+	corner, _ := _block_range(t, block, block.first)
+	if c == 'I' {
+		editor.move(d, corner)
+		_set_mode(e, v, .Insert)
+		v.block_insert = {true, corner, block.left, block.last - block.first, rope.length(d.text)}
+		return true
+	}
+
+	newline := rope.from_bytes(v.pool, {'\n'})
+	defer rope.release(v.pool, newline)
+	taken: ^rope.Node
+	edits := make([dynamic]buffer.Edit, context.temp_allocator)
+	for line in block.first ..= block.last {
+		start, end := _block_range(t, block, line)
+		if line > block.first do _append_text(v, &taken, newline)
+		if start == end do continue
+		piece := rope.slice(v.pool, d.text, start, end)
+		_append_text(v, &taken, piece)
+		rope.release(v.pool, piece)
+		append(&edits, buffer.Edit{start, end, nil})
+	}
+	_keep(e, v, taken, false)
+	_set_mode(e, v, .Normal)
+	if c == 'y' || len(edits) == 0 {
+		editor.move(d, corner)
+	} else {
+		editor.change_all(e, edits[:], corner)
+	}
+	return true
+}
+
+// _repeat_below ends a block insert: what was typed on its first line goes
+// into the lines below too, unless they end before its column. Like in Vim,
+// nothing is repeated when the insert left its line or its place.
+@(private)
+_repeat_below :: proc(e: ^editor.Editor, v: ^Vim) -> bool {
+	insert := v.block_insert
+	v.block_insert = {}
+	d := e.current
+	end := insert.at + rope.length(d.text) - insert.size
+	if !insert.active || end <= insert.at || d.view.cursor != end do return false
+	t := text_of(e)
+	line := line_of(&t, insert.at)
+	if line_of(&t, end) != line do return false
+	typed := rope.slice(v.pool, d.text, insert.at, end)
+	defer rope.release(v.pool, typed)
+	edits := make([dynamic]buffer.Edit, context.temp_allocator)
+	for below in line + 1 ..= min(line + insert.below, layout.last_line(d.text)) {
+		at := layout.at_column(t.flow, below, insert.column)
+		if at == line_end(&t, below) && layout.column(t.flow, at) < insert.column do continue
+		append(&edits, buffer.Edit{at, at, typed})
+	}
+	if len(edits) > 0 do editor.change_all(e, edits[:], insert.at)
+	editor.move(d, insert.at)
+	return true
 }
 
 // _repeat presses the keys of the last change again.
@@ -1206,6 +1549,7 @@ _type :: proc(e: ^editor.Editor, text: string) {
 @(private)
 _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 	d := e.current
+	defer if d.view.cursor < v.block_insert.at do v.block_insert = {} // text before it was erased
 	t := text_of(e)
 	cursor := d.view.cursor
 	line := line_of(&t, cursor)
@@ -1253,6 +1597,7 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 		// A move ends the undo step, like leaving insert mode does.
 		buffer.group_end(&d.buffer)
 		buffer.group_begin(&d.buffer)
+		v.block_insert = {}
 		if m, ok, _ := _motion(e, v, &t, key); ok {
 			editor.move(d, m.at)
 			if m.keeps_column do d.view.wanted_column, d.view.column_known = m.wanted_column, true

@@ -1,7 +1,8 @@
 package search
 
-// Literal search. A pattern without capitals also matches capitals (ASCII).
-// Long texts are searched on a thread of their own.
+// Search for an expression, or for plain text when the pattern is not a valid
+// one. A pattern without capitals also matches capitals (ASCII). Expressions
+// match within a line. Long texts are searched on a thread of their own.
 
 import "base:runtime"
 import "core:strings"
@@ -10,37 +11,53 @@ import "tzt:editor"
 import "tzt:glyph"
 import "tzt:jobs"
 import "tzt:layout"
+import pat "tzt:pattern"
 import "tzt:rope"
 
 // Texts up to this size are searched before the next frame.
 @(private)
 DIRECT_MAX :: 128 * 1024
 
+// The same for expressions, which take up to 80 ns for each byte.
+@(private)
+DIRECT_EXPRESSION_MAX :: 8 * 1024
+
 @(private)
 WINDOW :: 64 * 1024
+
+// Lines longer than PIECE are matched in pieces, each read PIECE_OVERLAP
+// further: a longer match may be cut there.
+@(private)
+PIECE :: 16 * 1024
+
+@(private)
+PIECE_OVERLAP :: 4 * 1024
 
 @(private)
 MAX_HIGHLIGHTS :: 500
 
 Search :: struct {
 	pattern:  string,
+	plain:    bool, // the pattern is text, whatever it looks like
 	backward: bool,
 	asked:    bool, // direction of the prompt that is open
 }
 
 @(private)
 Query :: struct {
-	e:         ^editor.Editor,
-	document:  ^editor.Document,
-	version:   u64,
-	flow:      layout.Flow,
-	pattern:   string,
-	from:      int,
-	backward:  bool,
-	cancelled: bool,
-	ticket:    u64,
-	found:     int, // -1: nothing
-	spans:     [dynamic]editor.Span,
+	e:          ^editor.Editor,
+	document:   ^editor.Document,
+	version:    u64,
+	flow:       layout.Flow,
+	pattern:    string,
+	expression: Maybe(pat.Expression), // nil: pattern is plain text
+	any_case:   bool,
+	from:       int,
+	backward:   bool,
+	cancelled:  bool,
+	ticket:     u64,
+	found:      int, // -1: nothing
+	spans:      [dynamic]editor.Span,
 }
 
 add :: proc(e: ^editor.Editor) -> ^Search {
@@ -82,7 +99,7 @@ ask_backward :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 submit :: proc(e: ^editor.Editor, data: rawptr, text: string) {
 	s := (^Search)(data)
 	s.backward = s.asked
-	if text != "" do _set_pattern(s, text)
+	if text != "" do _set_pattern(s, text, false)
 	_go(e, s, s.backward)
 }
 
@@ -120,15 +137,49 @@ word :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		editor.fail(e, "No word under the cursor")
 		return
 	}
-	_set_pattern(s, string(rope.read(d.text, start, buf[:end - start])))
+	_set_pattern(s, string(rope.read(d.text, start, buf[:end - start])), true)
 	s.backward = false
 	_go(e, s, false)
 }
 
 @(private)
-_set_pattern :: proc(s: ^Search, pattern: string) {
+_set_pattern :: proc(s: ^Search, pattern: string, plain: bool) {
 	delete(s.pattern)
-	s.pattern = strings.clone(pattern)
+	s.pattern, s.plain = strings.clone(pattern), plain
+}
+
+// _has_capital does not count the letter of an escape such as \S.
+@(private)
+_has_capital :: proc(pattern: string, expression: bool) -> bool {
+	for i := 0; i < len(pattern); i += 1 {
+		if expression && pattern[i] == '\\' {
+			i += 1
+		} else if pattern[i] >= 'A' && pattern[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
+// _read_pattern falls back to plain text when the pattern is not a valid
+// expression, so that "[foo" finds itself.
+@(private)
+_read_pattern :: proc(q: ^Query, plain: bool) {
+	if !plain && pat.is_expression(q.pattern) {
+		q.any_case = !_has_capital(q.pattern, true)
+		expression, problem := pat.compile_expression(q.pattern, q.any_case)
+		if problem == "" {
+			q.expression = expression
+			return
+		}
+	}
+	q.any_case = !_has_capital(q.pattern, false)
+}
+
+@(private)
+_free_results :: proc(q: ^Query) {
+	if expression, ok := q.expression.?; ok do pat.free_expression(expression)
+	delete(q.spans)
 }
 
 @(private)
@@ -147,8 +198,9 @@ _go :: proc(e: ^editor.Editor, s: ^Search, backward: bool) {
 		from     = d.view.cursor,
 		backward = backward,
 	}
-	if rope.length(d.text) <= DIRECT_MAX {
-		defer delete(q.spans)
+	_read_pattern(&q, s.plain)
+	if rope.length(d.text) <= (DIRECT_MAX if q.expression == nil else DIRECT_EXPRESSION_MAX) {
+		defer _free_results(&q)
 		_find(&q)
 		_arrive(&q)
 		return
@@ -167,7 +219,7 @@ _found :: proc(data: rawptr) {
 	if editor.unhold(q.e, q.ticket) do _arrive(q)
 	rope.release(&q.e.pool, q.flow.text)
 	delete(q.pattern)
-	delete(q.spans)
+	_free_results(q)
 	free(q)
 }
 
@@ -249,6 +301,55 @@ _collect_highlights :: proc(q: ^Query, size: int) {
 	append(&q.spans, ..after[:keep_after])
 }
 
+// _in_lines is _in_window for an expression. Every line, or piece of a long
+// one, is matched from its own start, so the matches are the same wherever the
+// window begins.
+@(private)
+_in_lines :: proc(
+	q: ^Query,
+	expression: pat.Expression,
+	start, stop: int,
+	last: bool,
+	out: ^[dynamic]editor.Span,
+	limit, max_end: int,
+) -> int {
+	text := q.flow.text
+	found := -1
+	for at := start; at < stop && !sync.atomic_load(&q.cancelled); {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		line := rope.line_of(text, at)
+		// The margin of a line is not text the person sees.
+		line_start, line_end := layout.text_start(q.flow, line), rope.line_end(text, line)
+		piece := line_start + max(at - line_start, 0) / PIECE * PIECE
+		piece_end := min(piece + PIECE, line_end)
+		at = piece_end if piece_end < line_end else line_end + 1
+
+		// One byte more on the left tells ^ and \b what is there.
+		base := max(piece - 1, line_start)
+		read_end := min(piece_end + PIECE_OVERLAP, line_end)
+		bytes := rope.read(text, base, make([]u8, read_end - base, context.temp_allocator))
+		walk := pat.matches(expression, string(bytes), piece - base)
+		for match in pat.next_match(&walk) {
+			from, to := base + match[0], base + match[1]
+			if from >= piece_end && piece_end < line_end do break
+			// The cursor rests on the last character, not after it.
+			if from == line_end && from > line_start do from = glyph.prev(text, from)
+			if from >= stop do break
+			if from < start do continue
+			if out == nil {
+				found = from
+				if !last do return found
+				continue
+			}
+			if max_end > 0 && to > max_end do break
+			if match[0] == match[1] do continue
+			append(out, editor.Span{from, to, q.e.theme.match})
+			if limit > 0 && len(out^) >= limit do return found
+		}
+	}
+	return found
+}
+
 @(private)
 _in_window :: proc(
 	q: ^Query,
@@ -259,6 +360,9 @@ _in_window :: proc(
 	max_end := 0,
 ) -> int {
 	if sync.atomic_load(&q.cancelled) do return -1
+	if expression, ok := q.expression.?; ok {
+		return _in_lines(q, expression, start, stop, last, out, limit, max_end)
+	}
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	context.allocator = context.temp_allocator
 	read_stop := min(stop + len(q.pattern) - 1, rope.length(q.flow.text))
@@ -266,8 +370,7 @@ _in_window :: proc(
 	if read_stop <= start do return -1
 	bytes := rope.read(q.flow.text, start, make([]u8, read_stop - start))
 
-	any_case := strings.to_lower(q.pattern) == q.pattern
-	if any_case do for &b in bytes do if b >= 'A' && b <= 'Z' do b += 'a' - 'A'
+	if q.any_case do for &b in bytes do if b >= 'A' && b <= 'Z' do b += 'a' - 'A'
 
 	found := -1
 	for at := 0; at < stop - start; {

@@ -3,6 +3,9 @@ package editor
 // Binary split layout tree for multi-window panes.
 
 import "tzt:buffer"
+import "tzt:glyph"
+import "tzt:layout"
+import "tzt:rope"
 
 Rect :: struct {
 	row, col, rows, cols: int,
@@ -67,6 +70,42 @@ focus_direction :: proc(e: ^Editor, dx, dy: int) {
 	cur := e.active_pane.pane.rect
 	best := _find_neighbor(e.root_pane, e.active_pane, cur, dx, dy)
 	if best != nil do _activate_pane(e, best)
+}
+
+// click_at activates the pane that shows the screen cell (row, col) and puts
+// the cursor on the character there. Below the text that is the last row,
+// right of a row its end, and in the gutter its start. Returns false where
+// there is no pane.
+click_at :: proc(e: ^Editor, row, col: int) -> bool {
+	leaf := _leaf_at(e.root_pane, row, col)
+	if leaf == nil do return false
+	_activate_pane(e, leaf)
+	d, rect := e.current, leaf.pane.rect
+	f := flow(e, d)
+	top := layout.row_start(f, min(d.view.top, rope.length(d.text)))
+	start := layout.rows_from(f, top, row - rect.row)
+	column := max(col - rect.col - _gutter_width_for(e, d, rect.cols), 0)
+
+	// The clusters left of column are the row of a screen that wide. A row has
+	// at least one cluster, even one that reaches over column.
+	left := f
+	left.width = column
+	at, _ := layout.row_end(left, start)
+	if layout.row_column(f, start, at) > column do at = start
+	// The end of a wrapped row is already the start of the next one.
+	if end, last := layout.row_end(f, start); !last && at >= end do at = glyph.prev(d.text, end)
+	move(d, at)
+	return true
+}
+
+@(private)
+_leaf_at :: proc(node: ^Split_Node, row, col: int) -> ^Split_Node {
+	if node == nil do return nil
+	r := node.rect
+	if row < r.row || row >= r.row + r.rows || col < r.col || col >= r.col + r.cols do return nil
+	if node.is_leaf do return node
+	if found := _leaf_at(node.first, row, col); found != nil do return found
+	return _leaf_at(node.second, row, col)
 }
 
 // close_pane closes the active pane unless it is the last one.

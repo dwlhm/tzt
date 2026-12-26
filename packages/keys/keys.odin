@@ -1,7 +1,7 @@
 package keys
 
 // Bytes from the terminal to key presses: legacy xterm sequences, the kitty
-// keyboard protocol's CSI u form, and bracketed paste.
+// keyboard protocol's CSI u form, bracketed paste, and SGR 1006 mouse reports.
 
 import "core:strconv"
 import "core:strings"
@@ -23,6 +23,9 @@ Name :: enum u8 {
 	End,
 	Page_Up,
 	Page_Down,
+	Mouse_Click, // the left button went down at Key.row, Key.col
+	Mouse_Scroll_Up,
+	Mouse_Scroll_Down,
 }
 
 Mod :: enum u8 {
@@ -34,10 +37,11 @@ Mod :: enum u8 {
 Mods :: bit_set[Mod; u8]
 
 Key :: struct {
-	name: Name,
-	mods: Mods,
-	char: rune,
-	text: string,
+	name:     Name,
+	mods:     Mods,
+	char:     rune,
+	text:     string,
+	row, col: int, // the screen cell of a mouse key, from 0
 }
 
 Decoder :: struct {
@@ -139,6 +143,10 @@ _decode_csi :: proc(s: string) -> (key: Key, size: int, known: bool) {
 	for final < len(s) && (s[final] < 0x40 || s[final] > 0x7e) do final += 1
 	if final == len(s) do return
 	size = final + 1
+	if s[2] == '<' {
+		key, known = _decode_mouse(s[3:final], s[final])
+		return
+	}
 
 	code, mods := _parameters(s[2:final])
 	key.mods = mods
@@ -168,6 +176,33 @@ _decode_csi :: proc(s: string) -> (key: Key, size: int, known: bool) {
 		key.name, known = _letter_name(s[final])
 	}
 	return
+}
+
+// _decode_mouse reads "button;column;row", which count from 1. Releases (final
+// 'm') and the buttons tzt has no use for are not known.
+@(private)
+_decode_mouse :: proc(s: string, final: u8) -> (key: Key, known: bool) {
+	if final != 'M' do return
+	fields: [3]int
+	rest := s
+	for &field in fields {
+		part := strings.split_iterator(&rest, ";") or_return
+		field = strconv.parse_int(part, 10) or_return
+	}
+	button, col, row := fields[0], fields[1], fields[2]
+	if rest != "" || col < 1 || row < 1 do return
+	switch button {
+	case 0:
+		key.name = .Mouse_Click
+	case 64:
+		key.name = .Mouse_Scroll_Up
+	case 65:
+		key.name = .Mouse_Scroll_Down
+	case:
+		return
+	}
+	key.row, key.col = row - 1, col - 1
+	return key, true
 }
 
 // _parameters reads "code:… ; modifiers:…". A missing number counts as 1.

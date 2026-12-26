@@ -15,6 +15,7 @@ LAYERS = {
     "jobs": set(),
     "disk": set(),
     "keys": set(),
+    "pattern": set(),
     "glyph": {"rope", "term:text/segment", "term:vt/unicode_width"},
     "screen": {"glyph", "term:vt/unicode_width"},
     "layout": {"rope", "glyph"},
@@ -22,7 +23,7 @@ LAYERS = {
     "editor": KERNEL,
     "host": {"editor", "keys", "term:pty"},
     "features/all": {"editor", "features/*"},
-    "features/*": KERNEL - {"jobs", "screen"} | {"editor", "disk", "jobs"},
+    "features/*": KERNEL - {"jobs", "screen"} | {"editor", "disk", "jobs", "pattern"},
     "testkit": {"editor", "keys", "rope", "features/all"},
     "src/tzt": {"editor", "host", "features/all"},
 }

@@ -48,6 +48,14 @@ while True:
                     "range": {"start": {"line": 1, "character": 0}, "end": {"line": 1, "character": 7}},
                     "severity": 1,
                     "message": "undefined symbol",
+                }, {
+                    "range": {"start": {"line": 1, "character": 8}, "end": {"line": 1, "character": 9}},
+                    "severity": 2,
+                    "message": "second on this line",
+                }, {
+                    "range": {"start": {"line": 0, "character": 0}, "end": {"line": 0, "character": 7}},
+                    "severity": 2,
+                    "message": "  odd name \n  more about it",
                 }],
             },
         })
@@ -294,5 +302,14 @@ lsp_auto_start_from_config :: proc(t: ^testing.T) {
 
 	editor.open(&k.e, fmt.tprintf("%s/auto.odin", dir))
 	testing.expect(t, wait_until(&k, has_diag_layer), "lsp-auto should start configured server and deliver diagnostics")
+
+	// The first line of the first message on each line is shown after it.
+	first, second := testkit.row(&k, 0), testkit.row(&k, 1)
+	testing.expectf(t, strings.has_suffix(first, "package main  ● odd name"), "row 0: %q", first)
+	testing.expectf(t, strings.has_suffix(second, "bad_sym()  ● undefined symbol"), "row 1: %q", second)
+
 	testkit.send(&k, ":lsp-stop\r")
+	testing.expect_value(t, len(k.e.current.notes), 0)
+	testing.expect(t, strings.has_suffix(testkit.row(&k, 0), "package main"), "notes leave the screen on stop")
+	testing.expect(t, strings.has_suffix(testkit.row(&k, 1), "bad_sym()"), "notes leave the screen on stop")
 }
