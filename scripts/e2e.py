@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Drives the real binary through a real terminal device and checks what it
+writes, what it leaves behind, and how long a key takes.
+
+usage: e2e.py <tzt binary> [--slow]
+"""
+import fcntl, os, pathlib, pty, re, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time
+
+BINARY = str(pathlib.Path(sys.argv[1]).resolve())
+# The budgets of the performance law.
+KEY_P99_MS, STARTUP_MS = 2.0, 10.0
+if "--slow" in sys.argv:  # shows that the performance law can fail
+    KEY_P99_MS, STARTUP_MS = 0.01, 0.01
+FRAME_END = b"\x1b[?2026l"
+failures = []
+
+
+def check(ok, what):
+    print("ok   " if ok else "FAIL ", what)
+    if not ok:
+        failures.append(what)
+
+
+class Terminal:
+    """A screen of cells that understands what tzt sends."""
+
+    def __init__(self, args, rows=24, columns=80, env=None):
+        self.rows, self.columns = rows, columns
+        self.raw = bytearray()
+        self.master, slave = pty.openpty()
+        self.resize(rows, columns)
+        self.before = termios.tcgetattr(slave)
+        self.started = time.perf_counter()
+        self.process = subprocess.Popen([BINARY, *args], stdin=slave, stdout=slave, stderr=slave,
+                                        start_new_session=True, env={**os.environ, **(env or {})})
+        self.spawned = time.perf_counter()
+        self.slave = slave
+        # macOS inspects a new binary on its first start, so wait for output.
+        self.first = self.frame()
+
+    def resize(self, rows, columns):
+        self.rows, self.columns = rows, columns
+        fcntl.ioctl(self.master, termios.TIOCSWINSZ, struct.pack("HHHH", rows, columns, 0, 0))
+
+    def read(self, timeout):
+        if not select.select([self.master], [], [], timeout)[0]:
+            return False
+        data = os.read(self.master, 1 << 16)
+        self.raw += data
+        return True
+
+    def frame(self, timeout=5.0):
+        """Reads up to the end of the next frame."""
+        seen = len(self.raw)
+        while self.raw.find(FRAME_END, seen) < 0:
+            seen = max(seen, len(self.raw) - len(FRAME_END))
+            if not self.read(timeout):
+                return False
+        return True
+
+    def settle(self, quiet=0.15):
+        while self.read(quiet):
+            pass
+
+    def send(self, data):
+        os.write(self.master, data if isinstance(data, bytes) else data.encode())
+
+    def screen(self):
+        cells, row, column = {}, 0, 0
+        for m in re.finditer(rb"\x1b\[([?>=<]?)([0-9;:]*)([ ]?[@-~])|\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)|([^\x1b]+)", self.raw):
+            private, numbers, final, text = m.groups()
+            if text is not None:
+                for ch in text.decode("utf-8", "replace"):
+                    if ch == "\r": column = 0
+                    elif ch == "\n": row += 1
+                    else: cells[row, column] = ch; column += 1
+            elif final == b"H":
+                parts = [int(n or 1) for n in (numbers or b"1;1").split(b";")]
+                row, column = parts[0] - 1, (parts + [1])[1] - 1
+            elif final == b"J" and not private:
+                cells = {}
+            elif final == b"K":
+                for c in range(column, self.columns): cells.pop((row, c), None)
+        return ["".join(cells.get((r, c), " ") for c in range(self.columns)).rstrip() for r in range(self.rows)]
+
+    def end(self, timeout=5):
+        deadline = time.time() + timeout
+        while self.process.poll() is None and time.time() < deadline:
+            self.read(0.05)
+        if self.process.poll() is None:
+            self.process.kill()
+            return None
+        self.settle(0.05)
+        return self.process.returncode
+
+
+def given_back(t):
+    return (termios.tcgetattr(t.slave)[:4] == t.before[:4] and t.raw.rstrip().endswith(b"\x1b[?1049l")
+            and b"\x1b[<u" in t.raw and b"\x1b[?2004l" in t.raw)
+
+
+with tempfile.TemporaryDirectory() as name:
+    dir = pathlib.Path(name).resolve()
+    env = {"XDG_STATE_HOME": str(dir / "state")}
+    work = dir / "work"
+    work.mkdir()
+    source = work / "code.odin"
+    lines = [f"\tline_{i} := call(value, {i}) // comment" for i in range(20000)]
+    source.write_text("\n".join(lines) + "\n")
+
+    t = Terminal([str(source)], env=env)
+    t.settle()
+    check("line_0 := call(value, 0)" in t.screen()[0], "a file named on the command line is shown")
+    t.send("iab\x1b"); t.settle()
+    check("NORMAL" in "\n".join(t.screen()), "a lone Escape leaves insert mode")
+    t.send(":w\r"); t.settle(0.5)
+    check(source.read_text().startswith("ab\tline_0"), ":w writes the file")
+    t.resize(10, 40); t.settle()
+    shown = t.screen()
+    check(any(shown[8:10]) and not any("\x1b" in r for r in shown), "a resize redraws")
+    os.kill(t.process.pid, signal.SIGWINCH); t.settle()
+    check(t.process.poll() is None, "a signal in the wait does not end it")
+    t.send("Gdd"); t.send(":q\r"); t.settle()
+    check(t.process.poll() is None, ":q keeps unsaved changes")
+    t.send(":wq\r")
+    check(t.end() == 0 and given_back(t), ":wq saves, exits 0 and gives the terminal back")
+    check(len(source.read_text().splitlines()) == 19999, "the last change is on disk")
+
+    t = Terminal([str(work)], env=env)
+    t.settle()
+    check("code.odin" in t.screen()[0], "a directory is shown as text")
+    t.send("A.old\x1b"); t.send(":w\r"); t.settle(0.3)
+    check(any(r.startswith("rename") for r in t.screen()), "saving it shows the plan first")
+    t.send("y"); t.settle(0.3)
+    check((work / "code.odin.old").exists() and not source.exists(), "yes renames")
+    os.kill(t.process.pid, signal.SIGTERM)
+    check(t.end() == 1 and given_back(t), "SIGTERM gives the terminal back")
+    (work / "code.odin.old").rename(source)
+
+    t = Terminal([str(source)], env=env)
+    t.settle()
+    os.kill(t.process.pid, signal.SIGSEGV)
+    check(t.end() not in (0, None) and given_back(t), "a crash gives the terminal back")
+
+    t = Terminal([str(source)], env=env)
+    t.settle()
+    os.close(t.slave); os.close(t.master)
+    try:
+        ended = t.process.wait(3) is not None
+    except subprocess.TimeoutExpired:
+        ended = False
+        t.process.kill()
+    check(ended, "a closed terminal ends the process")
+
+    if sys.platform == "darwin":
+        image, full = dir / "small.dmg", dir / "full"
+        subprocess.run(["hdiutil", "create", "-size", "3m", "-fs", "HFS+", "-volname", "tzt", str(image)], check=True, capture_output=True)
+        subprocess.run(["hdiutil", "attach", "-nobrowse", "-mountpoint", str(full), str(image)], check=True, capture_output=True)
+        try:
+            (full / "f").write_text("keep me\n")
+            try:
+                (full / "filler").write_bytes(b"x" * (4 << 20))
+            except OSError:
+                pass
+            with open(full / "filler", "ab", buffering=0) as rest:
+                try:
+                    while rest.write(b"x" * 512): pass
+                except OSError:
+                    pass
+            t = Terminal([str(full / "f")], env=env)
+            t.settle()
+            t.send("yy9999p"); t.settle(); t.send(":w\r"); t.settle(0.5)
+            check("No space left" in t.screen()[-1], "a full disk is reported")
+            check((full / "f").read_text() == "keep me\n" and not list(full.glob(".tzt-*")), "and the file is as it was")
+            t.send(":q!\r"); t.end()
+        finally:
+            subprocess.run(["hdiutil", "detach", "-force", str(full)], check=True, capture_output=True)
+
+    piped = subprocess.run([BINARY], stdin=subprocess.DEVNULL, capture_output=True)
+    check(piped.returncode == 1 and b"needs a terminal" in piped.stderr, "without a terminal it says so")
+
+    # Startup: from the new process to a frame with the file's text in it.
+    starts, spawns = [], []
+    for _ in range(20):
+        t = Terminal([str(source)], env=env)
+        while b"line_0" in t.raw or t.frame(1.0):
+            if b"line_0" in t.raw:
+                break
+        starts.append((time.perf_counter() - t.spawned) * 1000)
+        spawns.append((t.spawned - t.started) * 1000)
+        t.send(":q!\r"); t.end(); os.close(t.slave); os.close(t.master)
+    typical = statistics.median(starts)
+    check(typical < STARTUP_MS, f"startup to the file on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS}); spawning took {statistics.median(spawns):.1f}")
+
+    # Keys: from write() to the end of the frame that answers it.
+    t = Terminal([str(source)], rows=50, columns=160, env=env)
+    t.settle(0.3)
+    def measure(what, keys):
+        took = []
+        for key in keys:
+            start = time.perf_counter()
+            t.send(key)
+            if not t.frame(1.0):
+                break
+            took.append((time.perf_counter() - start) * 1000)
+        took.sort()
+        p99 = took[int(len(took) * 0.99)] if len(took) == len(keys) else float("inf")
+        check(p99 < KEY_P99_MS, f"{what}: median {statistics.median(took or [0]):.2f} ms, p99 {p99:.2f} (budget {KEY_P99_MS}), {len(took)}/{len(keys)} answered")
+    measure("moving down", ["j"] * 1000)
+    measure("half pages", ["\x04"] * 300)
+    t.send("i"); t.frame()
+    measure("typing", list("the quick brown fox jumps ") * 40)
+    usage = lambda: float(subprocess.run(["/bin/ps", "-o", "time=", "-p", str(t.process.pid)], capture_output=True, text=True).stdout.strip().replace(":", " ").split()[-1])
+    t.settle()
+    a = usage(); time.sleep(1.5); b = usage()
+    check(a == b and not t.read(0), "nothing runs while nothing happens")
+    t.send("\x1b"); t.settle(); t.send(":q!\r"); t.end()
+
+    # The same budget where editors usually give up: one line of 10 MB.
+    long_line = work / "long"
+    long_line.write_text("word (paren) " * 800_000)
+    t = Terminal([str(long_line)], rows=50, columns=160, env=env)
+    t.settle(0.3)
+    measure("ends of a 10 MB line", ["$", "0"] * 500)
+    t.send("$"); t.settle(); t.send("i"); t.settle()
+    measure("typing in a 10 MB line", list("hello world ") * 20)
+    t.send("\x1b"); t.settle(); t.send(":q!\r"); t.end()
+
+print(f"{len(failures)} failed")
+sys.exit(1 if failures else 0)

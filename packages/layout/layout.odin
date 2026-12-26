@@ -1,0 +1,173 @@
+package layout
+
+// Where text falls on screen: every line wraps at the width, and every
+// question costs a bounded amount of work however long the line is. A line
+// longer than SEGMENT bytes is laid out in segments that each start a row.
+
+import "tzt:glyph"
+import "tzt:rope"
+
+SEGMENT :: 4 * 1024
+
+// Margin returns how many bytes at the start of line the person does not see.
+// They must end in a control character, so nothing after them joins them.
+Margin :: proc(line: []u8) -> int
+
+MARGIN_MAX :: 32
+
+Flow :: struct {
+	text:   ^rope.Node,
+	width:  int,
+	margin: Margin, // nil: none
+}
+
+// last_line ignores the empty line after a final newline.
+last_line :: proc(text: ^rope.Node) -> int {
+	lines := rope.line_count(text)
+	size := rope.length(text)
+	if lines > 1 && rope.line_start(text, lines - 1) == size do return lines - 2
+	return lines - 1
+}
+
+// text_start returns where the visible part of line starts.
+text_start :: proc(f: Flow, line: int) -> int {
+	start := rope.line_start(f.text, line)
+	if f.margin == nil do return start
+	buf: [MARGIN_MAX]u8
+	size := min(MARGIN_MAX, rope.line_end(f.text, line) - start)
+	return start + f.margin(rope.read(f.text, start, buf[:size]))
+}
+
+// row_end returns where the row that starts at start ends, and whether the
+// line ends with it.
+row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
+	line := rope.line_of(f.text, start)
+	stop := rope.line_end(f.text, line)
+	limit := _next_segment(f, text_start(f, line), start)
+	r := glyph.Reader{text = f.text}
+	buf: [glyph.SHAPE_BUFFER]u8
+	at, column := start, 0
+	for at < stop && at < limit {
+		cluster := glyph.at(&r, at)
+		column += glyph.shape(cluster, column, &buf).cells
+		if column > f.width && at > start do break
+		at += len(cluster)
+	}
+	return at, at >= stop
+}
+
+// row_start returns where the row that shows offset starts.
+row_start :: proc(f: Flow, offset: int) -> int {
+	line := min(rope.line_of(f.text, offset), last_line(f.text))
+	first := text_start(f, line)
+	start := _segment(f, first, max(offset, first))
+	for {
+		end, last := row_end(f, start)
+		if offset < end || last do return start
+		start = end
+	}
+}
+
+// row_below returns the start of the row after the one that starts at start.
+row_below :: proc(f: Flow, start: int) -> (below: int, ok: bool) {
+	end, last := row_end(f, start)
+	if !last do return end, true
+	line := rope.line_of(f.text, start)
+	if line >= last_line(f.text) do return start, false
+	return text_start(f, line + 1), true
+}
+
+// row_above returns the start of the row before the one that starts at start.
+row_above :: proc(f: Flow, start: int) -> (above: int, ok: bool) {
+	line := rope.line_of(f.text, start)
+	if start > text_start(f, line) do return row_start(f, glyph.prev(f.text, start)), true
+	if line == 0 do return start, false
+	return row_start(f, rope.line_end(f.text, line - 1)), true
+}
+
+// rows_from returns the start of the row that is rows below (or, negative,
+// above) the one that starts at start, or the last one there is.
+rows_from :: proc(f: Flow, start, rows: int) -> int {
+	at := start
+	for _ in 0 ..< rows do at = row_below(f, at) or_break
+	for left := -rows; left > 0; {
+		line := rope.line_of(f.text, at)
+		first := text_start(f, line)
+		before := glyph.prev(f.text, at)
+		if at <= first {
+			if line == 0 do break
+			before = rope.line_end(f.text, line - 1)
+			first = text_start(f, line - 1)
+		}
+		// Rows are only known from the start of their segment, so count them
+		// all once instead of walking there again for each.
+		from := _segment(f, first, max(before, first))
+		last := row_start(f, before)
+		count := 1
+		for row := from; row < last; count += 1 do row, _ = row_end(f, row)
+		row := from
+		for _ in 0 ..< count - left do row, _ = row_end(f, row)
+		at = row
+		left -= count
+	}
+	return at
+}
+
+// row_column returns the column of offset inside the row that starts at start.
+row_column :: proc(f: Flow, start, offset: int) -> int {
+	_, column := _walk(f, start, offset, max(int))
+	return column
+}
+
+// column returns the column of offset in its line, as if the line did not
+// wrap. Whole segments before it count one column per byte.
+column :: proc(f: Flow, offset: int) -> int {
+	first := text_start(f, rope.line_of(f.text, offset))
+	from := _segment(f, first, max(offset, first))
+	return from - first + row_column(f, from, offset)
+}
+
+// at_column returns the offset in line nearest to column from the left.
+at_column :: proc(f: Flow, line, column: int) -> int {
+	first := text_start(f, line)
+	stop := rope.line_end(f.text, line)
+	from := _segment(f, first, min(first + column, stop))
+	offset, _ := _walk(f, from, stop, column - (from - first))
+	return offset
+}
+
+// _walk steps from start until offset stop or until the cluster that covers
+// column, whichever comes first.
+@(private)
+_walk :: proc(f: Flow, start, stop, column: int) -> (at, reached: int) {
+	r := glyph.Reader{text = f.text}
+	buf: [glyph.SHAPE_BUFFER]u8
+	at = start
+	for at < stop {
+		cluster := glyph.at(&r, at)
+		cells := glyph.shape(cluster, reached, &buf).cells
+		if reached + cells > column do break
+		reached += cells
+		at += len(cluster)
+	}
+	return
+}
+
+// _segment returns the start of the segment that holds offset, in the line
+// whose visible text starts at first.
+@(private)
+_segment :: proc(f: Flow, first, offset: int) -> int {
+	whole := (offset - first) / SEGMENT * SEGMENT
+	return first if whole == 0 else glyph.floor(f.text, first + whole)
+}
+
+// _next_segment returns the start of the segment after the one holding start.
+@(private)
+_next_segment :: proc(f: Flow, first, start: int) -> int {
+	for whole := (start - first) / SEGMENT + 1; ; whole += 1 {
+		next := first + whole * SEGMENT
+		if next >= rope.length(f.text) do return rope.length(f.text)
+		// A segment can start a little before its multiple of SEGMENT.
+		if limit := glyph.floor(f.text, next); limit > start do return limit
+	}
+}

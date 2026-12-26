@@ -1,0 +1,143 @@
+one two three\n	wx	one wo three\n	4
+one two three\n	dw	two three\n	0
+one two three\n	2dw	three\n	0
+one two three\n	d2w	three\n	0
+one two\nthree\n	wdw	one \nthree\n	3
+one two\nthree\n	wwdw	one two\n\n	8
+one two three\n	wdb	two three\n	0
+one two three\n	cwX\e	X two three\n	0
+one two three\n	wcwX\e	one X three\n	4
+one  two\n	cwX\e	X  two\n	0
+a b c\n	wcwX\e	a X c\n	2
+one.two three\n	dw	.two three\n	0
+one.two three\n	dW	three\n	0
+one.two three\n	de	.two three\n	0
+one two three\n	$db	one two e\n	8
+one two three\n	wD	one \n	3
+one two three\n	wCx\e	one x\n	4
+a\nb\nc\n	dd	b\nc\n	0
+a\nb\nc\n	jdd	a\nc\n	2
+a\nb\nc\n	Gdd	a\nb\n	2
+a\nb\nc\n	2dd	c\n	0
+a\nb\nc\nd\n	jdj	a\nd\n	2
+a\nb\nc\nd\n	jdk	c\nd\n	0
+a\nb\nc\nd\n	jdG	a\n	0
+a\nb\nc\nd\n	jjdgg	d\n	0
+a\nb\nc\n	ddp	b\na\nc\n	2
+a\nb\nc\n	yyP	a\na\nb\nc\n	0
+a\nb\nc\n	yyGp	a\nb\nc\na\n	6
+a\nb\nc\n	2yyjp	a\nb\na\nb\nc\n	4
+a\nb\n	yy3p	a\na\na\na\nb\n	2
+one two\n	ywP	one one two\n	3
+one two\n	dwep	twoone \n	6
+one two\n	xp	noe two\n	1
+  one\n    two\n	jccx\e	  one\n    x\n	10
+  one\n    two\n	jSx\e	  one\n    x\n	10
+  one\n	ox\e	  one\n  x\n	8
+  one\n	Ox\e	  x\n  one\n	2
+one\n	ifoo \e	foo one\n	3
+one\n	afoo\e	ofoone\n	3
+one\n	Afoo\e	onefoo\n	5
+  one\n	$Ifoo\e	  fooone\n	4
+one two\n	wix\ry\e	one x\nytwo\n	6
+one two three\n	dw.	three\n	0
+one two three\n	cwX\ew.	X X three\n	2
+a\nb\nc\nd\n	dd.	c\nd\n	0
+a\nb\nc\n	Ax\ej.	ax\nbx\nc\n	4
+one two\n	xxxu	e two\n	0
+one two\n	xxxuu\x12	e two\n	0
+one two\n	ixyz\eu	one two\n	0
+one two\n	cwxyz\eu	one two\n	0
+f(a, b) c\n	fadt)	f() c\n	2
+f(a, b) c\n	fbdi(	f() c\n	2
+f(a, b) c\n	fbda(	f c\n	1
+f(a, b) c\n	fbci(x\e	f(x) c\n	2
+f(a, (b)) c\n	fbdab	f(a, ) c\n	5
+f(a, b) c\n	%x	f(a, b c\n	6
+f(a, b) c\n	fad%	f, b) c\n	1
+{\n  a\n}\n	d%		0
+x = "hi you"\n	di"	x = ""\n	5
+x = "hi you"\n	fyda"	x =\n	2
+one two three\n	wdiw	one  three\n	4
+one two three\n	wdaw	one three\n	4
+one two three\n	$daw	one two\n	6
+one two three\n	wyiwP	one twotwo three\n	6
+a,b,c,d\n	f,;x	a,bc,d\n	3
+a,b,c,d\n	f,;,x	ab,c,d\n	1
+a,b,c,d\n	2f,x	a,bc,d\n	3
+a,b,c,d\n	$F,x	a,b,cd\n	5
+a,b,c,d\n	$T,x	a,b,c,\n	5
+a,b,c,d\n	d2f,	c,d\n	0
+a\n\nb\n\nc\n	}x	a\n\nb\n\nc\n	2
+a\n\nb\n\nc\n	d}	\nb\n\nc\n	0
+a\n\nb\n\nc\n	Gd{	a\n\nb\nc\n	5
+a\nb\n\nc\n	dip	\nc\n	0
+a\nb\n\nc\n	dap	c\n	0
+one two\n	vex	 two\n	0
+one two\n	wvbd	wo\n	0
+a\nb\nc\n	Vjd	c\n	0
+one\ntwo\n	lvjd	oo\n	1
+one two\n	viwcX\e	X two\n	0
+one two three\n	yiwwviwp	one one three\n	6
+a\nb\nc\n	Vjyp	a\na\nb\nb\nc\n	2
+one\n  two\n	J	one two\n	3
+one\n\ntwo\n	J	one\ntwo\n	2
+a\nb\nc\nd\n	3J	a b c\nd\n	3
+f(\n  a\n)\n	JJ	f( a)\n	4
+a\nb\nc\n	VGJ	a b c\n	3
+\tone\ntwo\n	j>>^	\tone\n\ttwo\n	6
+\tone\n	<<^	one\n	0
+\ta\nb\nc\n	j>j^	\ta\n\tb\n\tc\n	4
+abc\n	~	Abc\n	1
+abc\n	3~	ABC\n	2
+abc\n	rx	xbc\n	0
+abc\n	2rx	xxc\n	1
+abc\n	5rx	abc\n	0
+abc\n	vlrx	xxc\n	0
+abc\n	lsXY\e	aXYc\n	2
+abc\n	$X	ac\n	1
+abc\n	3x	\n	0
+abc	x	bc	0
+abc\ndef	jdd	abc	0
+abc\ndef	jyyp	abc\ndef\ndef	8
+é漢x\n	lx	éx\n	2
+é漢x\n	$x	é漢\n	2
+e\u0301a\n	x	a\n	0
+one\ntwo\nthree\n	jlix\e	one\ntxwo\nthree\n	5
+abc\ndef\n	$jx	abc\nde\n	5
+abcdef\nab\nabcdef\n	4ljjx	abcdef\nab\nabcdf\n	14
+abcdef\nab\nabcdef\n	$jjx	abcdef\nab\nabcde\n	14
+foo bar foo\n	*x	foo bar oo\n	8
+foo bar foo\n	/ba\rx	foo ar foo\n	4
+foo bar foo\n	$?ba\rx	foo ar foo\n	4
+foo bar foo bar\n	/bar\rnx	foo bar foo ar\n	12
+one two\n	A\x17x\e	one x\n	4
+one two\n	A\x15x\e	x\n	0
+one two\n	yw$p	one twoone \n	10
+one\n	ddu	one\n	0
+a b c d\n	wd2wu	a b c d\n	2
+a\nb\nc\n	:2\rx	a\n\nc\n	2
+a\nb\n	jddp	a\nb\n	2
+one two\n	d$	\n	0
+one two\n	wd0	two\n	0
+  one two\n	$d^	  o\n	2
+one two\n	ylvp	one two\n	0
+one two\nthree four\n	$wx	one two\nhree four\n	8
+one two\n\nthree\n	Gbbx	one wo\n\nthree\n	4
+one two\nthree\n	wwde	one two\n\n	8
+one two\n	yyVp	one two\n	0
+abcdef\nabcdef\nabcdef\n	llGx	abcdef\nabcdef\nabdef\n	16
+abcdef\nabcdef\nabcdef\n	jlllggx	abcef\nabcdef\nabcdef\n	3
+abcdef\nabcdef\nabcdef\n	lljddx	abcdef\nabdef\n	9
+abcdef\nabcdef\nabcdef\n	llddjx	abcdef\nabdef\n	9
+abcdef\nab\nabcdef\n	4l2Gjx	abcdef\nab\nabcdf\n	14
+x = "hi you"  z\n	fyda"	x = z\n	4
+  {\n  a\n}  \nb\n	^d%	b\n	0
+a {\n  b\n}\n	f{d%	a \n	1
+{\n  a\n} c\n	d%	 c\n	0
+a\nb\nc\n	jd2w	a\n	0
+one\ntwo\n	d}		0
+one two\nthree\n\nfour\n	wd}	one \n\nfour\n	3
+one\ntwo\n\nfour\n	y}Gp	one\ntwo\n\nfour\none\ntwo\n	14
+one\ntwo\n\nfour\n	c}x\e	x\n\nfour\n	0
+one two\nthree\n	jdb	one \nthree\n	3

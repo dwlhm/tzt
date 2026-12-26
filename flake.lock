@@ -1,0 +1,46 @@
+{
+  "nodes": {
+    "nixpkgs": {
+      "locked": {
+        "lastModified": 1793826729,
+        "narHash": "sha256-D5H7H+qMoTGI/jJtxKP4u7BdjkFnUyhOovTrf3pTOr0=",
+        "owner": "NixOS",
+        "repo": "nixpkgs",
+        "rev": "6dadaf4375be35033e1c84395adbd53ff5fded96",
+        "type": "github"
+      },
+      "original": {
+        "owner": "NixOS",
+        "ref": "nixpkgs-unstable",
+        "repo": "nixpkgs",
+        "type": "github"
+      }
+    },
+    "root": {
+      "inputs": {
+        "term": "term"
+      }
+    },
+    "term": {
+      "inputs": {
+        "nixpkgs": "nixpkgs"
+      },
+      "locked": {
+        "lastModified": 1798260457,
+        "narHash": "sha256-rArPe1XLlsXqXnJumXKxbvCyTNT4Hx44dYYQ9ZMl4FU=",
+        "ref": "refs/heads/main",
+        "rev": "a44ff9f57ff0d8637f335051db0a20fb132167e6",
+        "revCount": 954,
+        "type": "git",
+        "url": "file:///Users/dwlhm/project/term"
+      },
+      "original": {
+        "rev": "a44ff9f57ff0d8637f335051db0a20fb132167e6",
+        "type": "git",
+        "url": "file:///Users/dwlhm/project/term"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}
