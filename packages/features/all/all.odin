@@ -9,22 +9,27 @@ import "tzt:features/config"
 import "tzt:features/directory"
 import "tzt:features/ex"
 import "tzt:features/file"
+import "tzt:features/git"
 import "tzt:features/lsp"
 import "tzt:features/project"
+import "tzt:features/provider"
 import "tzt:features/search"
 import "tzt:features/splits"
 import "tzt:features/syntax"
 import "tzt:features/vim"
 
 All :: struct {
-	vim:    ^vim.Vim,
-	search: ^search.Search,
-	config: ^config.Config,
-	syntax: ^syntax.Syntax,
-	lsp:    ^lsp.Client,
+	vim:      ^vim.Vim,
+	search:   ^search.Search,
+	config:   ^config.Config,
+	syntax:   ^syntax.Syntax,
+	lsp:      ^lsp.Client,
+	provider: ^provider.Provider,
 }
 
 add :: proc(e: ^editor.Editor) -> All {
+	p := provider.add(e) // first: user CLI sources can add or override schemes
+	git.add(e)
 	directory.add(e)
 	file.add(e) // last: it also takes names that do not exist yet
 	chrome.add(e)
@@ -36,7 +41,7 @@ add :: proc(e: ^editor.Editor) -> All {
 	l := lsp.add(e)
 	c := config.add(e)
 	sy := syntax.add(e)
-	return {v, search.add(e), c, sy, l}
+	return {v, search.add(e), c, sy, l, p}
 }
 
 remove :: proc(a: All) {
@@ -45,4 +50,5 @@ remove :: proc(a: All) {
 	config.remove(a.config)
 	vim.remove(a.vim)
 	search.remove(a.search)
+	provider.remove(a.provider)
 }

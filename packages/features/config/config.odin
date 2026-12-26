@@ -100,7 +100,11 @@ _forward_press :: proc(e: ^editor.Editor, c: ^Config, key: keys.Key) {
 _emit :: proc(e: ^editor.Editor, c: ^Config, tokens: []Token) {
 	for t in tokens {
 		k := keys.Key{name = t.name, char = t.char, mods = t.mods}
-		_forward_press(e, c, k)
+		if e.prompt.active || e.consent.active {
+			editor.press(e, k)
+		} else {
+			_forward_press(e, c, k)
+		}
 	}
 }
 
@@ -185,7 +189,9 @@ _parse_line :: proc(c: ^Config, e: ^editor.Editor, raw: string) {
 	case "color":
 		_parse_color(e, raw, rest)
 	case "lsp":
-		_parse_lsp(e, raw, rest)
+		_forward_config(e, raw, rest, "lsp-config", require_dot = true)
+	case "source":
+		_forward_config(e, raw, rest, "source-config", require_dot = false)
 	case "set":
 		_parse_set(e, raw, rest)
 	case:
@@ -194,14 +200,15 @@ _parse_line :: proc(c: ^Config, e: ^editor.Editor, raw: string) {
 }
 
 @(private)
-_parse_lsp :: proc(e: ^editor.Editor, raw, rest: string) {
-	ext, cmd_rest := _next_field(rest)
+_forward_config :: proc(e: ^editor.Editor, raw, rest, target_cmd: string, require_dot: bool) {
+	first, cmd_rest := _next_field(rest)
 	cmdline := strings.trim_space(cmd_rest)
-	if !strings.has_prefix(ext, ".") || len(ext) < 2 || cmdline == "" {
+	bad_first := (len(first) < 2 || !strings.has_prefix(first, ".")) if require_dot else first == ""
+	if bad_first || cmdline == "" {
 		editor.fail(e, "Bad config line: %s", raw)
 		return
 	}
-	editor.run(e, "lsp-config", strings.trim_space(rest))
+	editor.run(e, target_cmd, strings.trim_space(rest))
 }
 
 @(private)

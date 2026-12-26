@@ -1,0 +1,380 @@
+package provider
+
+// Generic CLI Source Provider: maps any URI scheme "<scheme>://..." configured
+// via "source <scheme> <cmdline>" to an external executable speaking a plain
+// text load/plan/save protocol.
+//
+// Protocol:
+//   <cmd> load <uri>                 stdout: buffer text (optional @tzt header)
+//   <cmd> plan <uri>                 stdin: edited text; stdout: consent plan
+//   <cmd> save <uri> [--force]       stdin: edited text; stdout: refreshed text
+//
+// Optional @tzt header at the start of load/save stdout:
+//   @tzt
+//   parent <uri-or-path>
+//   message <status-line>
+//   readonly
+//   follow <0-based-line> <target-path-or-uri> [<0-based-target-line>]
+//   ---
+//   <buffer text...>
+
+import "core:fmt"
+import "core:os"
+import "core:path/filepath"
+import "core:strconv"
+import "core:strings"
+import "core:sync"
+import "core:sys/posix"
+import "tzt:disk"
+import "tzt:editor"
+import "tzt:rope"
+
+Provider :: struct {
+	schemes: [dynamic]string,
+}
+
+@(private)
+Target :: struct {
+	path: string,
+	line: int,
+}
+
+@(private)
+State :: struct {
+	scheme:   string,
+	cmdline:  string,
+	cwd:      string,
+	parent:   string,
+	readonly: bool,
+	follows:  map[int]Target,
+}
+
+@(private)
+reg_mu: sync.Mutex
+@(private)
+reg_map: map[string]string
+
+add :: proc(e: ^editor.Editor) -> ^Provider {
+	p := new(Provider)
+	append(&e.sources, editor.Source{
+		load        = load,
+		save        = save,
+		forget      = forget,
+		margin      = margin,
+		follow      = follow,
+		parent      = parent,
+		dismissable = true,
+	})
+	editor.add_command(e, "source-config", {run = _cmd_config, data = p})
+	editor.add_command(e, "open", {run = _cmd_open})
+	return p
+}
+
+remove :: proc(p: ^Provider) {
+	if p == nil do return
+	sync.mutex_lock(&reg_mu)
+	for s in p.schemes {
+		if s in reg_map {
+			key, val := delete_key(&reg_map, s)
+			delete(key)
+			delete(val)
+		}
+		delete(s)
+	}
+	if len(reg_map) == 0 {
+		delete(reg_map)
+		reg_map = {}
+	}
+	sync.mutex_unlock(&reg_mu)
+	delete(p.schemes)
+	free(p)
+}
+
+@(private)
+_register :: proc(p: ^Provider, scheme, cmdline: string) {
+	sync.mutex_lock(&reg_mu)
+	defer sync.mutex_unlock(&reg_mu)
+	if scheme in reg_map {
+		old_key, old_val := delete_key(&reg_map, scheme)
+		delete(old_key)
+		delete(old_val)
+	} else {
+		append(&p.schemes, strings.clone(scheme))
+	}
+	reg_map[strings.clone(scheme)] = strings.clone(cmdline)
+}
+
+@(private)
+_lookup :: proc(scheme: string, allocator := context.temp_allocator) -> (string, bool) {
+	sync.mutex_lock(&reg_mu)
+	defer sync.mutex_unlock(&reg_mu)
+	if cmd, ok := reg_map[scheme]; ok {
+		return strings.clone(cmd, allocator), true
+	}
+	return "", false
+}
+
+@(private)
+_cmd_config :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
+	p := (^Provider)(data)
+	trimmed := strings.trim_space(arguments)
+	scheme, sep, rest := strings.partition(trimmed, " ")
+	cmdline := strings.trim_space(rest)
+	if sep == "" || scheme == "" || cmdline == "" || !_valid_scheme(scheme) {
+		editor.fail(e, "Usage: source <scheme> <command>")
+		return
+	}
+	_register(p, scheme, cmdline)
+}
+
+@(private)
+_valid_scheme :: proc(s: string) -> bool {
+	if len(s) == 0 do return false
+	for c in s {
+		ok := (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-' || c == '_'
+		if !ok do return false
+	}
+	return true
+}
+
+// :open expands {file}, {dir}, and {line} (1-based) and opens the resulting URI/path.
+@(private)
+_cmd_open :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
+	tmpl := strings.trim_space(arguments)
+	if tmpl == "" {
+		editor.fail(e, "Usage: :open <path-or-uri>")
+		return
+	}
+	file_val := e.current.path
+	dir_val := ""
+	if file_val != "" && !strings.contains(file_val, "://") {
+		info: posix.stat_t
+		if posix.stat(disk.c_path(file_val), &info) == .OK && posix.S_ISDIR(info.st_mode) {
+			dir_val = file_val
+		} else {
+			dir_val = filepath.dir(file_val)
+		}
+	} else if cwd, err := os.get_working_directory(context.temp_allocator); err == nil {
+		dir_val = cwd
+	}
+	line_val := fmt.tprintf("%d", rope.line_of(e.current.text, e.current.view.cursor) + 1)
+
+	expanded, _ := strings.replace_all(tmpl, "{file}", file_val, context.temp_allocator)
+	expanded, _ = strings.replace_all(expanded, "{dir}", dir_val, context.temp_allocator)
+	expanded, _ = strings.replace_all(expanded, "{line}", line_val, context.temp_allocator)
+	editor.open(e, expanded)
+}
+
+@(private)
+_scheme_of :: proc(uri: string) -> (string, bool) {
+	idx := strings.index(uri, "://")
+	if idx <= 0 do return "", false
+	return uri[:idx], true
+}
+
+@(private)
+margin :: proc(line: []u8) -> int {
+	if len(line) < 3 || line[0] != '/' do return 0
+	for i := 1; i < len(line); i += 1 {
+		b := line[i]
+		if b == '\t' do return i + 1 if i > 1 else 0
+		if b < '0' || b > '9' do return 0
+	}
+	return 0
+}
+
+@(private)
+forget :: proc(raw: rawptr) {
+	if raw == nil do return
+	s := (^State)(raw)
+	delete(s.scheme)
+	delete(s.cmdline)
+	delete(s.cwd)
+	delete(s.parent)
+	_clear_follows(&s.follows)
+	delete(s.follows)
+	free(s)
+}
+
+@(private)
+_clear_follows :: proc(m: ^map[int]Target) {
+	for _, v in m do delete(v.path)
+	clear(m)
+}
+
+@(private)
+load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
+	scheme, is_uri := _scheme_of(path)
+	if !is_uri do return .Not_Mine
+	cmdline, found := _lookup(scheme)
+	if !found do return .Not_Mine
+
+	cwd, cwd_err := os.get_working_directory(context.temp_allocator)
+	if cwd_err != nil do cwd = ""
+	res := _exec_provider(cmdline, {"load", path}, cwd, "")
+	defer disk.free_process_result(&res)
+	if !res.ok || res.exit_code != 0 {
+		out.message = _cli_error(scheme, "load", res)
+		return .Failed
+	}
+
+	state := new(State)
+	state.scheme = strings.clone(scheme)
+	state.cmdline = strings.clone(cmdline)
+	state.cwd = strings.clone(cwd)
+	body, msg := _apply_response(state, string(res.stdout))
+	out.state = state
+	out.text = rope.from_bytes(&out.pool, transmute([]u8)body)
+	out.message = msg if msg != "" else fmt.aprintf("%s: loaded", scheme)
+	return .Loaded
+}
+
+@(private)
+save :: proc(s: ^editor.Save) -> editor.Save_Status {
+	state := (^State)(s.state)
+	if state == nil || state.readonly {
+		s.message = strings.clone("This buffer is read-only")
+		return .Failed
+	}
+	raw := make([]u8, rope.length(s.text), context.temp_allocator)
+	edited := string(rope.read(s.text, 0, raw))
+
+	plan_res := _exec_provider(state.cmdline, {"plan", s.path}, state.cwd, edited)
+	defer disk.free_process_result(&plan_res)
+	if !plan_res.ok || plan_res.exit_code != 0 {
+		s.message = _cli_error(state.scheme, "plan", plan_res)
+		return .Failed
+	}
+	plan_str := string(plan_res.stdout)
+	if strings.trim_space(plan_str) == "" {
+		s.message = fmt.aprintf("%s: no changes", state.scheme)
+		return .Saved
+	}
+	if plan_str != s.agreed {
+		s.plan = strings.clone(plan_str)
+		return .Needs_Consent
+	}
+
+	save_args := []string{"save", s.path, "--force"} if s.force else []string{"save", s.path}
+	save_res := _exec_provider(state.cmdline, save_args, state.cwd, edited)
+	defer disk.free_process_result(&save_res)
+	if !save_res.ok || save_res.exit_code != 0 {
+		s.message = _cli_error(state.scheme, "save", save_res)
+		return .Failed
+	}
+	if len(save_res.stdout) > 0 {
+		body, msg := _apply_response(state, string(save_res.stdout))
+		s.fresh = rope.from_bytes(&s.pool, transmute([]u8)body)
+		s.renewed = true
+		s.message = msg if msg != "" else fmt.aprintf("%s: saved", state.scheme)
+	} else {
+		s.message = fmt.aprintf("%s: saved", state.scheme)
+	}
+	return .Saved
+}
+
+@(private)
+follow :: proc(raw: rawptr, _: string, line: string, line_number: int) -> editor.Follow_Target {
+	state := (^State)(raw)
+	if state == nil do return {}
+	if t, ok := state.follows[line_number]; ok {
+		return {path = t.path, line = t.line}
+	}
+	// Fallback: recognize "path:line" (1-based) on the visible line.
+	vis := strings.trim_space(line[margin(transmute([]u8)line):])
+	if colon := strings.index_byte(vis, ':'); colon > 0 {
+		cand := vis[:colon]
+		rest := vis[colon + 1:]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' do digits += 1
+		if digits > 0 {
+			if n, ok := strconv.parse_int(rest[:digits], 10); ok && n >= 1 {
+				full := cand if filepath.is_abs(cand) || strings.contains(cand, "://") else fmt.tprintf("%s/%s", strings.trim_suffix(state.cwd, "/"), cand)
+				if strings.contains(full, "://") {
+					return {path = full, line = n - 1}
+				}
+				if _, exists := disk.look(full); exists {
+					return {path = full, line = n - 1}
+				}
+			}
+		}
+	}
+	return {}
+}
+
+@(private)
+parent :: proc(raw: rawptr, _: string) -> string {
+	state := (^State)(raw)
+	if state == nil do return ""
+	return state.parent
+}
+
+// _apply_response parses an optional "@tzt\n...\n---\n" header block and returns
+// the remaining buffer body plus an optional allocated status message.
+@(private)
+_apply_response :: proc(state: ^State, raw: string) -> (body: string, msg: string) {
+	delete(state.parent)
+	state.parent = ""
+	state.readonly = false
+	_clear_follows(&state.follows)
+
+	if !strings.has_prefix(raw, "@tzt\n") do return raw, ""
+	rest := raw[len("@tzt\n"):]
+	for len(rest) > 0 {
+		nl := strings.index_byte(rest, '\n')
+		line := rest if nl < 0 else rest[:nl]
+		rest = "" if nl < 0 else rest[nl + 1:]
+		if line == "---" do return rest, msg
+		key, _, val := strings.partition(line, " ")
+		switch key {
+		case "parent":
+			delete(state.parent)
+			state.parent = strings.clone(strings.trim_space(val))
+		case "message":
+			delete(msg)
+			msg = strings.clone(strings.trim_space(val))
+		case "readonly":
+			state.readonly = true
+		case "follow":
+			_parse_follow_directive(state, strings.trim_space(val))
+		}
+	}
+	return "", msg
+}
+
+@(private)
+_parse_follow_directive :: proc(state: ^State, val: string) {
+	line_s, sep1, rest1 := strings.partition(val, " ")
+	if sep1 == "" do return
+	line_num, ok_line := strconv.parse_int(line_s, 10)
+	if !ok_line || line_num < 0 do return
+	target_path, sep2, target_line_s := strings.partition(strings.trim_left_space(rest1), " ")
+	if target_path == "" do return
+	target_line := -1
+	if sep2 != "" {
+		if parsed, ok_t := strconv.parse_int(strings.trim_space(target_line_s), 10); ok_t {
+			target_line = parsed
+		}
+	}
+	if old, existed := state.follows[line_num]; existed do delete(old.path)
+	state.follows[line_num] = {strings.clone(target_path), target_line}
+}
+
+@(private)
+_exec_provider :: proc(cmdline: string, extra: []string, cwd, stdin_data: string) -> disk.Process_Result {
+	parts := strings.fields(cmdline, context.temp_allocator)
+	if len(parts) == 0 do return {}
+	argv := make([dynamic]string, 0, len(parts) + len(extra), context.temp_allocator)
+	for p in parts do append(&argv, p)
+	for e in extra do append(&argv, e)
+	return disk.run_command(argv[:], cwd, stdin_data)
+}
+
+@(private)
+_cli_error :: proc(scheme, op: string, r: disk.Process_Result) -> string {
+	msg := strings.trim_space(string(r.stderr))
+	if msg == "" do msg = strings.trim_space(string(r.stdout))
+	if msg == "" do return fmt.aprintf("%s %s failed (exit %d)", scheme, op, r.exit_code)
+	if nl := strings.index_byte(msg, '\n'); nl >= 0 do msg = msg[:nl]
+	return fmt.aprintf("%s %s: %s", scheme, op, msg)
+}
