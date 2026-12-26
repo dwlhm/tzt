@@ -546,7 +546,7 @@ _forget_diag :: proc(state: rawptr) {
 }
 
 @(private)
-_follow_diag :: proc(state: rawptr, _: string, line: string) -> editor.Follow_Target {
+_follow_diag :: proc(state: rawptr, _: string, line: string, _: int) -> editor.Follow_Target {
 	s := (^Diag_State)(state)
 	if s == nil || len(line) == 0 do return {}
 	head, sep, _ := strings.partition(line, ": [")
@@ -1085,7 +1085,7 @@ _free_action_items :: proc(items: ^[dynamic]Action_Item) {
 }
 
 @(private)
-_follow_actions :: proc(state: rawptr, _: string, line: string) -> editor.Follow_Target {
+_follow_actions :: proc(state: rawptr, _: string, line: string, _: int) -> editor.Follow_Target {
 	s := (^Action_State)(state)
 	if s == nil || line == "" do return {}
 	num_s, _, _ := strings.partition(line, " ")

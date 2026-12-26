@@ -5,7 +5,6 @@ package directory
 // creates. A hidden number at the start of each line says which entry it is.
 
 import "core:fmt"
-import "core:os"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -32,7 +31,7 @@ State :: struct {
 }
 
 add :: proc(e: ^editor.Editor) {
-	append(&e.sources, editor.Source{load, save, forget, margin, follow})
+	append(&e.sources, editor.Source{load = load, save = save, forget = forget, margin = margin, follow = follow, dismissable = true})
 }
 
 @(private)
@@ -55,7 +54,7 @@ margin :: proc(line: []u8) -> int {
 }
 
 @(private)
-follow :: proc(_: rawptr, doc_path, line: string) -> editor.Follow_Target {
+follow :: proc(_: rawptr, doc_path, line: string, _: int) -> editor.Follow_Target {
 	name := strings.trim_suffix(line[margin(transmute([]u8)line):], "/")
 	if name == "" do return {}
 	path, err := filepath.join({doc_path, name}, context.temp_allocator)
@@ -292,7 +291,7 @@ Done :: struct {
 // Everything first moves out of the way, so names can be swapped.
 @(private)
 _carry_out :: proc(dir: string, steps: [dynamic]Step) -> string {
-	trash, err := _trash_directory()
+	trash, err := disk.trash_directory()
 	if err != "" do return err
 	journal := make([dynamic]Done, context.temp_allocator)
 	aside := make([]string, len(steps), context.temp_allocator)
@@ -357,16 +356,4 @@ _take_back :: proc(journal: []Done, trash, problem: string) -> string {
 		problem = longer
 	}
 	return problem
-}
-
-// _trash_directory makes a new directory for what this save removes.
-@(private)
-_trash_directory :: proc() -> (path, problem: string) {
-	state := os.get_env("XDG_STATE_HOME", context.temp_allocator)
-	if state == "" do state = _in(os.get_env("HOME", context.temp_allocator), ".local/state")
-	now: posix.timespec
-	posix.clock_gettime(.REALTIME, &now)
-	path = _in(state, fmt.tprintf("tzt/trash/%d-%d", i64(now.tv_sec), now.tv_nsec))
-	if err := os.make_directory_all(path); err != nil do return "", fmt.aprintf("%s: %v", path, err)
-	return path, ""
 }

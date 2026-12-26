@@ -39,7 +39,7 @@ forget :: proc(state: rawptr) {
 }
 
 @(private)
-follow :: proc(state: rawptr, _: string, line: string) -> editor.Follow_Target {
+follow :: proc(state: rawptr, _: string, line: string, _: int) -> editor.Follow_Target {
 	if state == nil || line == "" do return {}
 	s := (^List_State)(state)
 	num_str, _, _ := strings.partition(line, " ")

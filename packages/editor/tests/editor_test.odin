@@ -491,3 +491,50 @@ document_lifecycle_hooks :: proc(t: ^testing.T) {
 	testing.expect_value(t, log.opens, 4)
 	testing.expect_value(t, log.changes, 2)
 }
+
+@(test)
+uri_source_parent_and_follow_line :: proc(t: ^testing.T) {
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+
+	uri_source := editor.Source {
+		load = proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
+			if !strings.has_prefix(path, "virt://") do return .Not_Mine
+			out.text = rope.from_bytes(&out.pool, transmute([]u8)string("alpha\nbeta\ngamma"))
+			return .Loaded
+		},
+		forget = proc(_: rawptr) {},
+		follow = proc(_: rawptr, doc_path, _: string, line_number: int) -> editor.Follow_Target {
+			if doc_path == "virt://child" && line_number == 2 {
+				return {path = "virt://leaf", line = 1}
+			}
+			return {}
+		},
+		parent = proc(_: rawptr, doc_path: string) -> string {
+			if doc_path == "virt://leaf" do return "virt://child"
+			if doc_path == "virt://child" do return "virt://root"
+			return ""
+		},
+	}
+	inject_at(&e.sources, 0, uri_source)
+
+	editor.open(&e, "virt://child")
+	wait(&e)
+	testing.expect_value(t, e.current.path, "virt://child")
+
+	// Move to line 2 ("gamma") and follow -> opens virt://leaf at line 1.
+	editor.move(e.current, rope.line_start(e.current.text, 2))
+	testing.expect(t, editor.follow(&e))
+	wait(&e)
+	testing.expect_value(t, e.current.path, "virt://leaf")
+	testing.expect_value(t, rope.line_of(e.current.text, e.current.view.cursor), 1)
+
+	// open_parent follows Source.parent chain.
+	editor.open_parent(&e)
+	wait(&e)
+	testing.expect_value(t, e.current.path, "virt://child")
+	editor.open_parent(&e)
+	wait(&e)
+	testing.expect_value(t, e.current.path, "virt://root")
+}

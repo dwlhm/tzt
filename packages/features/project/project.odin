@@ -70,7 +70,7 @@ grep_cmd :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
 }
 
 @(private)
-follow :: proc(state: rawptr, _: string, line: string) -> editor.Follow_Target {
+follow :: proc(state: rawptr, _: string, line: string, _: int) -> editor.Follow_Target {
 	s := (^Project_State)(state)
 	if s == nil || line == "" do return {}
 	rel := line

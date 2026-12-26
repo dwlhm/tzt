@@ -18,11 +18,13 @@ Follow_Target :: struct {
 }
 
 Source :: struct {
-	load:   proc(path: string, out: ^Loaded) -> Load_Status,
-	save:   proc(s: ^Save) -> Save_Status,
-	forget: proc(state: rawptr), // frees what load and save put in state
-	margin: layout.Margin, // nil: the whole line is shown
-	follow: proc(state: rawptr, doc_path, line: string) -> Follow_Target, // where Enter goes, or path == ""
+	load:        proc(path: string, out: ^Loaded) -> Load_Status,
+	save:        proc(s: ^Save) -> Save_Status,
+	forget:      proc(state: rawptr), // frees what load and save put in state
+	margin:      layout.Margin, // nil: the whole line is shown
+	follow:      proc(state: rawptr, doc_path, line: string, line_number: int) -> Follow_Target, // where Enter goes, or path == ""
+	parent:      proc(state: rawptr, doc_path: string) -> string, // where '-' goes, or "" for filepath.dir
+	dismissable: bool, // bare Esc in Normal mode closes and returns to the previous buffer
 }
 
 Load_Status :: enum {
@@ -115,9 +117,10 @@ _go_to_line :: proc(e: ^Editor, d: ^Document, line: int) {
 	move(d, layout.text_start(flow(e, d), target))
 }
 
-// _absolute works for names that do not exist yet, and leaves links alone.
+// _absolute works for names that do not exist yet, and leaves links and URIs alone.
 @(private)
 _absolute :: proc(path: string, allocator := context.allocator) -> (full: string, ok: bool) {
+	if strings.contains(path, "://") do return strings.clone(path, allocator), true
 	base := ""
 	if !filepath.is_abs(path) {
 		directory, err := os.get_working_directory(context.temp_allocator)
@@ -157,7 +160,7 @@ follow :: proc(e: ^Editor) -> bool {
 	start := rope.line_start(d.text, line)
 	buf: [FOLLOW_MAX]u8 = ---
 	size := min(len(buf), rope.line_end(d.text, line) - start)
-	target := d.source.follow(d.source_state, d.path, string(rope.read(d.text, start, buf[:size])))
+	target := d.source.follow(d.source_state, d.path, string(rope.read(d.text, start, buf[:size])), line)
 	if target.document != nil {
 		for doc in e.documents do if doc == target.document {
 			show(e, target.document)
@@ -172,7 +175,14 @@ follow :: proc(e: ^Editor) -> bool {
 }
 
 open_parent :: proc(e: ^Editor) {
-	open(e, filepath.dir(e.current.path) if e.current.path != "" else ".")
+	d := e.current
+	if d.source.parent != nil {
+		if target := d.source.parent(d.source_state, d.path); target != "" {
+			open(e, target)
+			return
+		}
+	}
+	open(e, filepath.dir(d.path) if d.path != "" else ".")
 }
 
 // save writes the document in view, to path if it has no place yet.
