@@ -195,6 +195,10 @@ in_rename_buf :: proc(k: ^testkit.Kit) -> bool {
 
 @(test)
 lsp_errors_when_not_started_or_bad_binary :: proc(t: ^testing.T) {
+	old_cfg := os.get_env("TZT_CONFIG", context.temp_allocator)
+	os.set_env("TZT_CONFIG", "/nonexistent/tzt-test-config")
+	defer os.set_env("TZT_CONFIG", old_cfg)
+
 	k: testkit.Kit
 	testkit.start(&k)
 	defer testkit.stop(&k)
@@ -211,6 +215,10 @@ lsp_errors_when_not_started_or_bad_binary :: proc(t: ^testing.T) {
 
 @(test)
 lsp_diagnostics_definition_hover_fmt_fix_complete_rename :: proc(t: ^testing.T) {
+	old_cfg := os.get_env("TZT_CONFIG", context.temp_allocator)
+	os.set_env("TZT_CONFIG", "/nonexistent/tzt-test-config")
+	defer os.set_env("TZT_CONFIG", old_cfg)
+
 	dir := testkit.scratch(t, "lsp")
 	defer testkit.discard(dir)
 	testkit.write(t, dir, "mock_lsp.py", MOCK_LSP)

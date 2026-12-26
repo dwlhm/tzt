@@ -4,6 +4,7 @@ package lsp
 // Opt-in via :lsp / :lsp-start or `set lsp-auto on` in config so startup and
 // idle budgets stay untouched when disabled.
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -107,19 +108,60 @@ Completion_Cache :: struct {
 }
 
 @(private)
+MAX_DIAGNOSTICS :: 256
+
+@(private)
+MAX_SYNC_BYTES :: 1 * 1024 * 1024
+
+@(private)
 Read_Job :: struct {
+	client:     ^Client,
+	stdout:     ^os.File,
+	payload:    []u8,
+	is_diag:    bool,
+	diag_path:  string,
+	diag_items: [dynamic]Diagnostic,
+	eof:        bool,
+}
+
+@(private)
+Start_Job :: struct {
 	client:  ^Client,
-	stdout:  ^os.File,
-	payload: []u8,
-	eof:     bool,
+	cmdline: string,
+	cwd:     string,
+	proc_h:  os.Process,
+	stdin_w: ^os.File,
+	stdout_r: ^os.File,
+	failed:  bool,
+	exe:     string,
+}
+
+@(private)
+Pending_Write :: struct {
+	body:    string, // non-empty for direct JSON-RPC messages
+	is_doc:  bool,
+	is_open: bool,
+	path:    string,
+	lang:    string,
+	version: int,
+	text:    ^rope.Node, // retained when is_doc == true
+}
+
+@(private)
+Write_Job :: struct {
+	client:  ^Client,
+	stdin_w: ^os.File,
+	item:    Pending_Write,
 }
 
 Client :: struct {
 	e:              ^editor.Editor,
+	starting:       bool,
 	running:        bool,
 	initialized:    bool,
 	stopping:       bool,
 	reader_active:  bool,
+	writer_active:  bool,
 	auto_start:     bool,
 	format_on_save: bool,
 	skip_next_save: bool,
@@ -131,6 +173,7 @@ Client :: struct {
 	servers:        map[string]string, // ext -> cmdline
 	opened:         map[string]int, // path -> lsp doc version
 	diagnostics:    map[string][dynamic]Diagnostic,
+	write_queue:    [dynamic]Pending_Write,
 	completion:     Completion_Cache,
 	root:           string,
 }
@@ -180,12 +223,14 @@ remove :: proc(c: ^Client) {
 	delete(c.opened)
 	_clear_completion(c)
 	delete(c.completion.items)
+	_clear_write_queue(c)
+	delete(c.write_queue)
 	delete(c.root)
 	free(c)
 }
 
 start :: proc(c: ^Client, cmd_line: string) -> bool {
-	if c.running {
+	if c.running || c.starting {
 		editor.fail(c.e, "LSP is already running (:lsp-stop first)")
 		return false
 	}
@@ -202,24 +247,38 @@ start :: proc(c: ^Client, cmd_line: string) -> bool {
 		editor.fail(c.e, "Empty LSP command")
 		return false
 	}
+	cwd, cwd_err := os.get_working_directory(context.allocator)
+	if cwd_err != nil do cwd = strings.clone(".")
 
+	sync.atomic_store(&c.stopping, false)
+	c.starting = true
+	job := new(Start_Job)
+	job.client = c
+	job.cmdline = strings.clone(cmdline)
+	job.cwd = cwd
+	job.exe = strings.clone(argv[0])
+	jobs.start(&c.e.jobs, job, _start_work, _start_done)
+	return true
+}
+
+@(private)
+_start_work :: proc(data: rawptr) {
+	job := (^Start_Job)(data)
+	argv := _split_args(job.cmdline, context.temp_allocator)
 	in_r, in_w, err1 := os.pipe()
 	if err1 != nil {
-		editor.fail(c.e, "LSP pipe failed")
-		return false
+		job.failed = true
+		return
 	}
 	out_r, out_w, err2 := os.pipe()
 	if err2 != nil {
 		os.close(in_r)
 		os.close(in_w)
-		editor.fail(c.e, "LSP pipe failed")
-		return false
+		job.failed = true
+		return
 	}
-
-	cwd, cwd_err := os.get_working_directory(context.allocator)
-	if cwd_err != nil do cwd = strings.clone(".")
 	proc_handle, start_err := os.process_start({
-		working_dir = cwd,
+		working_dir = job.cwd,
 		command     = argv,
 		stdin       = in_r,
 		stdout      = out_w,
@@ -230,19 +289,45 @@ start :: proc(c: ^Client, cmd_line: string) -> bool {
 	if start_err != nil {
 		os.close(in_w)
 		os.close(out_r)
-		delete(cwd)
-		editor.fail(c.e, "Failed to start LSP: %s", argv[0])
-		return false
+		job.failed = true
+		return
 	}
+	job.proc_h = proc_handle
+	job.stdin_w = in_w
+	job.stdout_r = out_r
+}
 
+@(private)
+_start_done :: proc(data: rawptr) {
+	job := (^Start_Job)(data)
+	c := job.client
+	defer {
+		delete(job.cmdline)
+		delete(job.cwd)
+		delete(job.exe)
+		free(job)
+	}
+	c.starting = false
+	if job.failed {
+		if !sync.atomic_load(&c.stopping) {
+			editor.fail(c.e, "Failed to start LSP: %s", job.exe)
+		}
+		return
+	}
+	if sync.atomic_load(&c.stopping) {
+		os.close(job.stdin_w)
+		_ = os.process_kill(job.proc_h)
+		_, _ = os.process_wait(job.proc_h)
+		os.close(job.stdout_r)
+		return
+	}
 	delete(c.root)
-	c.root = cwd
-	c.process = proc_handle
-	c.stdin_w = in_w
-	c.stdout_r = out_r
+	c.root = strings.clone(job.cwd)
+	c.process = job.proc_h
+	c.stdin_w = job.stdin_w
+	c.stdout_r = job.stdout_r
 	c.running = true
 	c.initialized = false
-	sync.atomic_store(&c.stopping, false)
 	c.next_id = 1
 	clear(&c.pending)
 	for k in c.opened do delete(k)
@@ -250,21 +335,25 @@ start :: proc(c: ^Client, cmd_line: string) -> bool {
 
 	_schedule_read(c)
 	_send_initialize(c)
-	editor.say(c.e, "LSP started: %s", argv[0])
-	return true
+	editor.say(c.e, "LSP started: %s", job.exe)
 }
 
 stop :: proc(c: ^Client) {
-	if !c.running do return
+	if !c.running && !c.starting do return
 	sync.atomic_store(&c.stopping, true)
+	for c.starting do editor.collect(c.e, wait = true)
+	_clear_write_queue(c)
+	if c.running {
+		_ = os.process_kill(c.process)
+	}
+	for c.writer_active do editor.collect(c.e, wait = true)
 	if c.stdin_w != nil {
-		_send_request(c, "shutdown", "{}", {})
-		_send_notification(c, "exit", "{}")
 		os.close(c.stdin_w)
 		c.stdin_w = nil
 	}
-	_ = os.process_kill(c.process)
-	_, _ = os.process_wait(c.process)
+	if c.running {
+		_, _ = os.process_wait(c.process)
+	}
 	if c.stdout_r != nil {
 		os.close(c.stdout_r)
 		c.stdout_r = nil
@@ -510,7 +599,7 @@ _send_doc_event :: proc(c: ^Client, path, method: string) {
 _on_open :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	c := (^Client)(data)
 	if d == nil || d.path == "" do return
-	if !c.running && c.auto_start && filepath.is_abs(d.path) {
+	if !c.running && !c.starting && c.auto_start && filepath.is_abs(d.path) {
 		if cmd := _server_for(c, d.path); cmd != "" do start(c, cmd)
 	}
 	if !_doc_ready(c, d) do return
@@ -521,7 +610,7 @@ _on_open :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 @(private)
 _on_change :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	c := (^Client)(data)
-	if !_doc_ready(c, d) do return
+	if !_doc_ready(c, d) || rope.length(d.text) > MAX_SYNC_BYTES do return
 	ver, exists := c.opened[d.path]
 	if !exists {
 		_ensure_open(c, d)
@@ -529,13 +618,22 @@ _on_change :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	}
 	ver += 1
 	c.opened[d.path] = ver
-	text := _doc_text(d, context.temp_allocator)
-	uri := _path_to_uri(d.path, context.temp_allocator)
-	params := fmt.tprintf(
-		`{{"textDocument":{{"uri":"%s","version":%d}},"contentChanges":[{{"text":"%s"}}]}}`,
-		_escape_json(uri, context.temp_allocator), ver, _escape_json(text, context.temp_allocator),
-	)
-	_send_notification(c, "textDocument/didChange", params)
+	// Coalesce pending didChange for the same document so rapid typing stays O(1).
+	for &pw in c.write_queue {
+		if pw.is_doc && !pw.is_open && pw.path == d.path {
+			rope.release(&c.e.pool, pw.text)
+			pw.text = rope.retain(d.text)
+			pw.version = ver
+			return
+		}
+	}
+	_enqueue_write(c, Pending_Write{
+		is_doc  = true,
+		is_open = false,
+		path    = strings.clone(d.path),
+		version = ver,
+		text    = rope.retain(d.text),
+	})
 }
 
 @(private)
@@ -563,16 +661,16 @@ _on_close :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 
 @(private)
 _ensure_open :: proc(c: ^Client, d: ^editor.Document) {
-	if d.path == "" || d.path in c.opened || !filepath.is_abs(d.path) do return
+	if d.path == "" || d.path in c.opened || !filepath.is_abs(d.path) || rope.length(d.text) > MAX_SYNC_BYTES do return
 	c.opened[strings.clone(d.path)] = 1
-	text := _doc_text(d, context.temp_allocator)
-	uri := _path_to_uri(d.path, context.temp_allocator)
-	lang := _language_id(d.path)
-	params := fmt.tprintf(
-		`{{"textDocument":{{"uri":"%s","languageId":"%s","version":1,"text":"%s"}}}}`,
-		_escape_json(uri, context.temp_allocator), lang, _escape_json(text, context.temp_allocator),
-	)
-	_send_notification(c, "textDocument/didOpen", params)
+	_enqueue_write(c, Pending_Write{
+		is_doc  = true,
+		is_open = true,
+		path    = strings.clone(d.path),
+		lang    = _language_id(d.path),
+		version = 1,
+		text    = rope.retain(d.text),
+	})
 }
 
 @(private)
@@ -592,26 +690,94 @@ _send_request :: proc(c: ^Client, method, params_json: string, req: Maybe(Pendin
 	c.next_id += 1
 	if r, ok := req.?; ok do c.pending[id] = r
 	body := fmt.tprintf(`{{"jsonrpc":"2.0","id":%d,"method":"%s","params":%s}}`, id, method, params_json)
-	_write_frame(c, body)
+	_enqueue_write(c, Pending_Write{body = strings.clone(body)})
 }
 
 @(private)
 _send_notification :: proc(c: ^Client, method, params_json: string) {
 	if c.stdin_w == nil do return
 	body := fmt.tprintf(`{{"jsonrpc":"2.0","method":"%s","params":%s}}`, method, params_json)
-	_write_frame(c, body)
+	_enqueue_write(c, Pending_Write{body = strings.clone(body)})
 }
 
 @(private)
-_write_frame :: proc(c: ^Client, body: string) {
-	if c.stdin_w == nil do return
+_free_pending_write :: proc(c: ^Client, pw: ^Pending_Write) {
+	delete(pw.body)
+	delete(pw.path)
+	if pw.text != nil do rope.release(&c.e.pool, pw.text)
+	pw^ = {}
+}
+
+@(private)
+_clear_write_queue :: proc(c: ^Client) {
+	for &pw in c.write_queue do _free_pending_write(c, &pw)
+	clear(&c.write_queue)
+}
+
+@(private)
+_enqueue_write :: proc(c: ^Client, pw: Pending_Write) {
+	if c.stdin_w == nil || sync.atomic_load(&c.stopping) {
+		tmp := pw
+		_free_pending_write(c, &tmp)
+		return
+	}
+	append(&c.write_queue, pw)
+	_flush_writes(c)
+}
+
+@(private)
+_flush_writes :: proc(c: ^Client) {
+	if c.writer_active || c.stdin_w == nil || sync.atomic_load(&c.stopping) || len(c.write_queue) == 0 do return
+	item := c.write_queue[0]
+	ordered_remove(&c.write_queue, 0)
+	job := new(Write_Job)
+	job.client = c
+	job.stdin_w = c.stdin_w
+	job.item = item
+	c.writer_active = true
+	jobs.start(&c.e.jobs, job, _write_work, _write_done)
+}
+
+@(private)
+_write_work :: proc(data: rawptr) {
+	job := (^Write_Job)(data)
+	body := job.item.body
+	if job.item.is_doc {
+		n := rope.length(job.item.text)
+		raw := make([]u8, n, context.temp_allocator)
+		text := string(rope.read(job.item.text, 0, raw))
+		uri := _path_to_uri(job.item.path, context.temp_allocator)
+		uri_esc := _escape_json(uri, context.temp_allocator)
+		text_esc := _escape_json(text, context.temp_allocator)
+		if job.item.is_open {
+			body = fmt.tprintf(
+				`{{"jsonrpc":"2.0","method":"textDocument/didOpen","params":{{"textDocument":{{"uri":"%s","languageId":"%s","version":%d,"text":"%s"}}}}}}`,
+				uri_esc, job.item.lang, job.item.version, text_esc,
+			)
+		} else {
+			body = fmt.tprintf(
+				`{{"jsonrpc":"2.0","method":"textDocument/didChange","params":{{"textDocument":{{"uri":"%s","version":%d}},"contentChanges":[{{"text":"%s"}}]}}}}`,
+				uri_esc, job.item.version, text_esc,
+			)
+		}
+	}
 	frame := fmt.tprintf("Content-Length: %d\r\n\r\n%s", len(body), body)
 	rest := transmute([]u8)frame
 	for len(rest) > 0 {
-		n, err := os.write(c.stdin_w, rest)
+		n, err := os.write(job.stdin_w, rest)
 		if err != nil || n <= 0 do return
 		rest = rest[n:]
 	}
+}
+
+@(private)
+_write_done :: proc(data: rawptr) {
+	job := (^Write_Job)(data)
+	c := job.client
+	_free_pending_write(c, &job.item)
+	free(job)
+	c.writer_active = false
+	_flush_writes(c)
 }
 
 @(private)
@@ -663,6 +829,16 @@ _read_work :: proc(data: rawptr) {
 		}
 		pos += n
 	}
+	if strings.contains(string(buf), `"textDocument/publishDiagnostics"`) {
+		runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
+		if path, items, ok := _parse_diagnostics_payload(buf); ok {
+			job.is_diag = true
+			job.diag_path = path
+			job.diag_items = items
+			delete(buf)
+			return
+		}
+	}
 	job.payload = buf
 }
 
@@ -672,6 +848,9 @@ _read_done :: proc(data: rawptr) {
 	c := job.client
 	defer {
 		delete(job.payload)
+		delete(job.diag_path)
+		for d in job.diag_items do delete(d.message)
+		delete(job.diag_items)
 		free(job)
 	}
 	c.reader_active = false
@@ -690,8 +869,67 @@ _read_done :: proc(data: rawptr) {
 		_, _ = os.process_wait(c.process)
 		return
 	}
-	_handle_message(c, job.payload)
+	if job.is_diag {
+		_store_diagnostics(c, job.diag_path, job.diag_items)
+		job.diag_path = ""
+		job.diag_items = {}
+	} else {
+		_handle_message(c, job.payload)
+	}
 	_schedule_read(c)
+}
+
+@(private)
+_parse_diagnostics_payload :: proc(payload: []u8) -> (path: string, items: [dynamic]Diagnostic, ok: bool) {
+	val, err := json.parse(payload, allocator = context.temp_allocator)
+	if err != nil do return
+	obj, is_obj := val.(json.Object)
+	if !is_obj do return
+	method, ok_m := obj["method"].(json.String)
+	if !ok_m || method != "textDocument/publishDiagnostics" do return
+	params, ok_p := obj["params"].(json.Object)
+	if !ok_p do return
+	uri_s, ok_u := params["uri"].(json.String)
+	if !ok_u do return
+	p := _uri_to_path(uri_s, context.allocator)
+	if p == "" do return
+	list, ok_l := params["diagnostics"].(json.Array)
+	if !ok_l {
+		delete(p)
+		return
+	}
+	limit := min(len(list), MAX_DIAGNOSTICS)
+	out := make([dynamic]Diagnostic, 0, limit)
+	for item in list[:limit] {
+		d_obj, ok_d := item.(json.Object)
+		if !ok_d do continue
+		l0, c0, l1, c1, ok_r := _parse_range(d_obj)
+		if !ok_r do continue
+		msg, _ := d_obj["message"].(json.String)
+		sev := _json_int(d_obj["severity"])
+		if sev == 0 do sev = 1
+		append(&out, Diagnostic{l0, c0, l1, c1, sev, strings.clone(msg)})
+	}
+	return p, out, true
+}
+
+@(private)
+_store_diagnostics :: proc(c: ^Client, path: string, items: [dynamic]Diagnostic) {
+	if path in c.diagnostics {
+		old_key, old_val := delete_key(&c.diagnostics, path)
+		delete(old_key)
+		for d in old_val do delete(d.message)
+		delete(old_val)
+	}
+	if len(items) > 0 {
+		c.diagnostics[path] = items
+	} else {
+		delete(items)
+	}
+	for d in c.e.documents {
+		if d.path == path do _apply_doc_diagnostics(c, d)
+	}
+	if len(items) == 0 do delete(path)
 }
 
 @(private)
@@ -706,15 +944,6 @@ _handle_message :: proc(c: ^Client, payload: []u8) {
 		if req, ok := c.pending[id]; ok {
 			delete_key(&c.pending, id)
 			_handle_response(c, req, obj)
-		}
-		return
-	}
-	if method_val, has_method := obj["method"]; has_method {
-		method, ok := method_val.(json.String)
-		if ok && method == "textDocument/publishDiagnostics" {
-			if params_val, has_p := obj["params"]; has_p {
-				_handle_diagnostics(c, params_val)
-			}
 		}
 	}
 }
@@ -1177,44 +1406,6 @@ _line_diags_json :: proc(c: ^Client, path: string, line: int, allocator := conte
 		n += 1
 	}
 	return strings.to_string(b)
-}
-
-@(private)
-_handle_diagnostics :: proc(c: ^Client, params_val: json.Value) {
-	params, ok := params_val.(json.Object)
-	if !ok do return
-	uri_s, ok_u := params["uri"].(json.String)
-	if !ok_u do return
-	path := _uri_to_path(uri_s, context.temp_allocator)
-	if path == "" do return
-
-	list, ok_l := params["diagnostics"].(json.Array)
-	if !ok_l do return
-
-	if path in c.diagnostics {
-		old_key, old_val := delete_key(&c.diagnostics, path)
-		delete(old_key)
-		for d in old_val do delete(d.message)
-		delete(old_val)
-	}
-	if len(list) > 0 {
-		out := make([dynamic]Diagnostic, 0, len(list))
-		for item in list {
-			d_obj, ok_d := item.(json.Object)
-			if !ok_d do continue
-			l0, c0, l1, c1, ok_r := _parse_range(d_obj)
-			if !ok_r do continue
-			msg, _ := d_obj["message"].(json.String)
-			sev := _json_int(d_obj["severity"])
-			if sev == 0 do sev = 1
-			append(&out, Diagnostic{l0, c0, l1, c1, sev, strings.clone(msg)})
-		}
-		c.diagnostics[strings.clone(path)] = out
-	}
-
-	for d in c.e.documents {
-		if d.path == path do _apply_doc_diagnostics(c, d)
-	}
 }
 
 @(private)

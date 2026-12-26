@@ -2,6 +2,8 @@
 # Runs every package's tests, each as its own process, in parallel.
 cd "$(dirname "$0")" || exit
 [ -n "$TZT_DEVSHELL" ] || exec nix develop -c ./test.sh "$@"
+export XDG_CONFIG_HOME=/nonexistent
+unset TZT_CONFIG
 mkdir -p build
 official="$TERM_PACKAGES/text/segment/tests/data/GraphemeBreakTest.txt"
 for dir in packages/*/tests packages/features/*/tests; do

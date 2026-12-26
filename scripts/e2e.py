@@ -101,7 +101,11 @@ def given_back(t):
 
 with tempfile.TemporaryDirectory() as name:
     dir = pathlib.Path(name).resolve()
-    env = {"XDG_STATE_HOME": str(dir / "state")}
+    env = {
+        "XDG_STATE_HOME": str(dir / "state"),
+        "XDG_CONFIG_HOME": str(dir / "config"),
+        "TZT_CONFIG": "",
+    }
     work = dir / "work"
     work.mkdir()
     source = work / "code.odin"
