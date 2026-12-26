@@ -187,6 +187,7 @@ _is_escape :: proc(key: keys.Key) -> bool {
 @(private)
 _escape :: proc(e: ^editor.Editor, v: ^Vim) {
 	d := e.current
+	idle_normal := v.mode == .Normal && v.waiting == 0 && v.operator == 0 && v.count == 0 && !v.clipboard
 	if v.mode == .Insert {
 		repeated := _repeat_below(e, v) // still part of the insert's undo step
 		buffer.group_end(&d.buffer)
@@ -197,6 +198,13 @@ _escape :: proc(e: ^editor.Editor, v: ^Vim) {
 	}
 	_reset(v)
 	_set_mode(e, v, .Normal)
+	if idle_normal && d.source.dismissable && len(e.documents) > 1 {
+		if editor.modified(d) {
+			editor.fail(e, "Unsaved changes (:bd! throws them away)")
+		} else {
+			editor.close_document(e, d)
+		}
+	}
 }
 
 // _mouse_key handles the mouse and reports whether key was one. A place on
@@ -524,9 +532,13 @@ _motion :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) -> (m: Moti
 		if c == ',' do f.backward = !f.backward
 		m, ok = _find(t, cursor, f, count)
 	case key.name == .Enter:
-		if v.operator == 0 && editor.follow(e) {
-			_reset(v)
-			return m, true, true
+		if v.operator == 0 {
+			prev_doc, prev_cursor := e.current, cursor
+			if editor.follow(e) {
+				_record_jump(v, prev_doc, prev_cursor)
+				_reset(v)
+				return m, true, true
+			}
 		}
 		m, ok = lines(e, t, count)
 		if ok do m = {at = first_nonblank(t, line_of(t, m.at)), kind = .Linewise}
@@ -607,6 +619,18 @@ _waited :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 		}
 		if c == 'a' {
 			editor.run(e, "lsp-fix")
+			_reset(v)
+			return
+		}
+		if c == 's' {
+			_record_jump(v, e.current, e.current.view.cursor)
+			editor.run(e, "git")
+			_reset(v)
+			return
+		}
+		if c == 'h' {
+			_record_jump(v, e.current, e.current.view.cursor)
+			editor.run(e, "Glog")
 			_reset(v)
 			return
 		}
