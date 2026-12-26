@@ -20,6 +20,12 @@ copy, delete a line to move the entry to the trash, write a new line to create
 (end it with `/` for a directory). `:w` shows what will happen and waits for `y`.
 Trash is kept in `~/.local/state/tzt/trash`.
 
+`gs` opens scoped Git status (with inline diff when on a file; edit + `:w` to
+stage, unstage, discard, or commit) and `gh` opens scoped Git history. `Esc` in
+Normal mode dismisses git and directory buffers back to the previous file.
+See [docs/git.md](docs/git.md) for Git usage and [docs/sources.md](docs/sources.md)
+for writing custom CLI sources (`source <scheme> <command>`).
+
 `Ctrl-^` goes back to the previous document. Escape gives up a slow open or search.
 
 ## How it is built
