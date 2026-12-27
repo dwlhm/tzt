@@ -10,9 +10,11 @@ Nix provides the tools; the scripts enter the dev shell on their own.
 
 ## Using it
 
-Keys are Vim's: counts, `d c y > <` with motions and text objects, `v V`, `.`,
-`u`, `Ctrl-r`, `p P`, `/ ? n N *`, `"+y` for the system clipboard.
-`:w :q :wq :e name :42`, with `!` to insist.
+Keys are Vim's: counts, `d c y > <` with motions and text objects (including
+`af`/`if` for functions, `aa`/`ia` for arguments, and `]f`/`[f` to jump between
+functions), `v V`, `.`, `u`, `Ctrl-r`, `p P`, `/ ? n N *`, `"+y` for the system
+clipboard. `:w :q :wq :e name :42`, with `!` to insist.
+For a complete beginner-friendly guide, see [docs/guide.md](docs/guide.md).
 
 `-` opens the directory of the current file. There, Enter opens a line, and
 editing the text edits the directory: change a name to rename, copy a line to
