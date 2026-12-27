@@ -8,7 +8,7 @@
 
 Di Normal mode, kamu bisa menggabungkan **aksi** dengan **target** apa saja:
 
-- **Operator (aksi):** `d` (hapus), `c` (ganti & masuk Insert), `y` (copy), `>` / `<` (indent)
+- **Operator (aksi):** `d` (hapus), `c` (ganti & masuk Insert), `y` (copy), `>` / `<` (indent), `!` (filter lewat shell command)
 - **Target umum (*text objects*):**
   - `iw` / `aw` — di dalam kata / satu kata beserta spasi
   - `ip` / `ap` — di dalam paragraf / satu paragraf
@@ -57,11 +57,32 @@ Taruh kursor di dalam `(...)`—aman meski ada fungsi bersarang atau koma di dal
 | `yaa` / `yia` | Copy argumen (dengan / tanpa koma) |
 | `vaa` / `via` | Blok visual argumen |
 
-### C. Lompat Antar Fungsi (`]f` / `[f`)
-- **`]f`** → lompat ke header fungsi **berikutnya**
-- **`[f`** → lompat ke header fungsi **sebelumnya**
-- **`2]f`** / **`3[f`** → lompat 2 fungsi ke bawah / 3 fungsi ke atas
+### C. Type / Struct / Class (`ac` / `ic`) & Control Block (`ao` / `io`)
+- **`ac` / `ic`** — seluruh / isi blok `struct`, `enum`, `union`, `class`, `interface`, `trait`, `impl`.
+- **`ao` / `io`** — seluruh / isi blok kontrol `if`, `else`, `for`, `while`, `switch`, `match`, `try`, `catch`.
+
+### D. Lompat Antar Fungsi & Type (`]f` / `[f`, `]c` / `[c`)
+- **`]f`** / **`[f`** → lompat ke header fungsi **berikutnya** / **sebelumnya** (mendukung count, mis. `2]f`)
+- **`]c`** / **`[c`** → lompat ke deklarasi `struct`/`enum`/`class` **berikutnya** / **sebelumnya**
 - **`Ctrl-o`** → balik ke posisi sebelum lompat
+
+### E. Incremental Structural Selection (Visual Mode)
+Di Visual mode (`v`), kamu bisa memperluas atau memperkecil blok seleksi secara bertahap mengikuti struktur kode (kata → argumen/string/kurung → blok kontrol → fungsi → type → seluruh file):
+- **`+`** atau **`Enter`** → perluas seleksi satu tingkat (*expand*)
+- **`-`** atau **`Backspace`** → kembalikan ke tingkat sebelumnya (*shrink*)
+
+### F. Smart Block Indent
+Di Insert mode, menekan `Enter` setelah pembuka blok (`{`, `(`, `[`, `:`) otomatis menambah 1 tingkat indentasi (menghormati `expandtab` & `tab-width`), dan mengetik `}` di awal baris otomatis menggeser balik (*dedent*) 1 tingkat.
+
+---
+
+## Perintah Shell & Pipe Filter
+
+| Perintah / Tombol | Fungsi |
+| --- | --- |
+| `:!cmd` | Jalankan perintah shell secara asinkron; output tampil di buffer `[shell]` (`Esc` untuk menutup) |
+| `:r !cmd` | Sisipkan output perintah shell tepat di bawah baris kursor (1 langkah undo atomik) |
+| `!!` / `!<motion>` / Visual `!` | Pipe baris terpilih ke `stdin` perintah shell dan ganti dengan `stdout` (mis. `!ip sort`); jika exit code ≠ 0, teks tidak diubah |
 
 ---
 
@@ -79,8 +100,9 @@ Taruh kursor di dalam `(...)`—aman meski ada fungsi bersarang atau koma di dal
 *Smart case:* semua huruf kecil cocok besar/kecil; jika ada huruf kapital, pencarian menjadi *case-sensitive*. Tekan **`Esc`** untuk membatalkan pencarian yang lama pada file sangat besar.
 
 ### Di Seluruh Proyek
-- **`:find <pola>`** → cari nama file di proyek (`Enter` untuk membuka).
-- **`:grep <pola>`** → cari teks di seluruh proyek (`Enter` pada hasil untuk langsung lompat ke file & baris).
+- **`Ctrl-p`** atau **`:pick [pola]`** → **interactive fuzzy file picker**: ketik huruf parsial untuk menyaring secara langsung, `Up`/`Down` (`Ctrl-p`/`Ctrl-n`) memilih, `Enter` membuka, `Esc` menutup.
+- **`:find [pola]`** → daftar file proyek di buffer `[find]` (`Enter` untuk membuka).
+- **`:grep <pola>`** → cari teks di seluruh proyek di buffer `[grep]` (`Enter` untuk lompat ke file & baris; edit isi buffer lalu `:w` untuk *project-wide replace* dengan preview).
 
 ---
 

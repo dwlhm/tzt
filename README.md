@@ -10,10 +10,15 @@ Nix provides the tools; the scripts enter the dev shell on their own.
 
 ## Using it
 
-Keys are Vim's: counts, `d c y > <` with motions and text objects (including
-`af`/`if` for functions, `aa`/`ia` for arguments, and `]f`/`[f` to jump between
-functions), `v V`, `.`, `u`, `Ctrl-r`, `p P`, `/ ? n N *`, `"+y` for the system
-clipboard. `:w :q :wq :e name :42`, with `!` to insist.
+Keys are Vim's: counts, `d c y > < !` with motions and text objects (including
+`af`/`if` for functions, `ac`/`ic` for structs/classes/types, `ao`/`io` for
+control blocks, `aa`/`ia` for arguments, and `]f`/`[f`, `]c`/`[c` to jump
+between them), `v V Ctrl-v` (with `+`/`-` or `Enter`/`Backspace` for
+incremental structural selection), `.`, `u` (persisted across sessions in
+`~/.local/state/tzt/undo`), `Ctrl-r`, `"a`–`"z` / `"A`–`"Z` named registers,
+`"+y` for the system clipboard, `p P`, `/ ? n N *`, and `Ctrl-p` (`:pick`) for
+interactive fuzzy file picking. `:w :q :wq :e name :42 :!cmd :r !cmd :set`,
+with `!` to insist.
 For a complete beginner-friendly guide, see [docs/guide.md](docs/guide.md).
 
 `-` opens the directory of the current file. There, Enter opens a line, and
@@ -29,6 +34,9 @@ See [docs/git.md](docs/git.md) for Git usage and [docs/sources.md](docs/sources.
 for writing custom CLI sources (`source <scheme> <command>`).
 
 `Ctrl-^` goes back to the previous document. Escape gives up a slow open or search.
+Custom syntax recipes live in `~/.config/tzt/syntax/*.conf` (generate from any
+Tree-sitter grammar with `scripts/ts2tzt.py`), alongside LSP semantic tokens and
+popup completion (`Ctrl-n` / `Ctrl-p`).
 
 ## How it is built
 

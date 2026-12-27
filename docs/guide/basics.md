@@ -75,9 +75,24 @@ Ketik `:`, tulis perintahnya, lalu tekan `Enter`:
 | `x` / `dd` | Hapus 1 huruf / hapus 1 baris (`3dd` hapus 3 baris) |
 | `yy` | Copy 1 baris |
 | `p` / `P` | Paste setelah / sebelum kursor |
+| `"ayy` / `"ap` | Copy ke / paste dari **named register** (`"a`–`"z`; huruf besar `"A`–`"Z` untuk *append*) |
 | `"+y` / `"+p` | Copy ke / paste dari **clipboard sistem** (antar aplikasi) |
-| `u` / `Ctrl-r` | Undo / Redo |
+| `u` / `Ctrl-r` | Undo / Redo — riwayat undo disimpan otomatis antar sesi di `~/.local/state/tzt/undo/` |
 | `.` | Ulangi perubahan terakhir |
+
+---
+
+## Opsi Konfigurasi (`:set` dan `~/.config/tzt/config`)
+
+Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya secara permanen di `~/.config/tzt/config` (pakai sintaks `set <opsi> <nilai>`):
+
+| Perintah | Fungsi |
+| --- | --- |
+| `:set` | Lihat nilai opsi saat ini |
+| `:set tab-width <1..16>` | Atur lebar tab (default `8`) |
+| `:set expandtab on\|off` | Pakai spasi saat menekan `Tab` atau indent `>`/`<` |
+| `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
+| `:set wrap on\|off` | Aktifkan *soft-wrap* (`on`, default) atau scroll horizontal (`off`) |
 
 ---
 
