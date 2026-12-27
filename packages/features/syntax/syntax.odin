@@ -5,9 +5,13 @@ package syntax
 // when it is drawn. A window does not know what came before it, so one that
 // starts inside a multi-line comment or string is styled as if it were code.
 
+import "core:os"
 import "core:path/filepath"
+import "core:slice"
 import "core:strings"
 import "core:sync"
+import "core:sys/posix"
+import "tzt:disk"
 import "tzt:editor"
 import "tzt:jobs"
 import "tzt:rope"
@@ -40,9 +44,16 @@ Lang :: enum {
 	Nix,
 }
 
+@(private)
+Custom_Lang :: struct {
+	exts: [dynamic]string,
+	spec: Lang_Spec,
+}
+
 Syntax :: struct {
 	e:           ^editor.Editor,
 	docs:        map[^editor.Document]Doc_State,
+	custom:      [dynamic]Custom_Lang,
 	next_id:     u64,
 	active_jobs: int,
 	removed:     bool,
@@ -58,25 +69,29 @@ Window :: struct {
 
 @(private)
 Doc_State :: struct {
-	id:          u64,
-	lang:        Lang,
-	in_flight:   bool,
-	pending:     bool,
-	current_job: ^Syntax_Job,
-	window:      Window,
+	id:              u64,
+	spec:            Lang_Spec,
+	shell_hash:      bool,
+	backtick_escape: bool,
+	in_flight:       bool,
+	pending:         bool,
+	current_job:     ^Syntax_Job,
+	window:          Window,
 }
 
 @(private)
 Syntax_Job :: struct {
-	syntax:    ^Syntax,
-	doc:       ^editor.Document,
-	doc_id:    u64,
-	lang:      Lang,
-	text:      ^rope.Node,
-	version:   u64,
-	theme:     editor.Theme,
-	spans:     [dynamic]editor.Span,
-	cancelled: bool,
+	syntax:          ^Syntax,
+	doc:             ^editor.Document,
+	doc_id:          u64,
+	spec:            Lang_Spec,
+	shell_hash:      bool,
+	backtick_escape: bool,
+	text:            ^rope.Node,
+	version:         u64,
+	theme:           editor.Theme,
+	spans:           [dynamic]editor.Span,
+	cancelled:       bool,
 }
 
 @(private)
@@ -160,6 +175,7 @@ add :: proc(e: ^editor.Editor) -> ^Syntax {
 	for spec in SPECS do assert(_is_sorted(spec.keywords) && _is_sorted(spec.types), "syntax: words are not sorted")
 	s := new(Syntax)
 	s.e = e
+	_load_custom_specs(s)
 	editor.add_hook(e, {
 		on_open   = _on_open_or_change,
 		on_change = _on_open_or_change,
@@ -177,6 +193,14 @@ remove :: proc(s: ^Syntax) {
 		if st.current_job != nil do sync.atomic_store(&st.current_job.cancelled, true)
 	}
 	for s.active_jobs > 0 do editor.collect(s.e, wait = true)
+	for &cl in s.custom {
+		for ext in cl.exts do delete(ext)
+		delete(cl.exts)
+		delete(cl.spec.keywords)
+		delete(cl.spec.types)
+		delete(cl.spec.line_comment)
+	}
+	delete(s.custom)
 	delete(s.docs)
 	delete(s.spans)
 	free(s)
@@ -209,6 +233,19 @@ lang_for_path :: proc(path: string) -> Lang {
 tokenize :: proc(text: []u8, lang: Lang, theme: editor.Theme, out: ^[dynamic]editor.Span, cancelled: ^bool = nil) {
 	if lang == .None || len(text) == 0 do return
 	spec := SPECS[lang]
+	tokenize_spec(text, &spec, theme, out, cancelled, lang == .Shell, lang == .JS_TS)
+}
+
+tokenize_spec :: proc(
+	text: []u8,
+	spec: ^Lang_Spec,
+	theme: editor.Theme,
+	out: ^[dynamic]editor.Span,
+	cancelled: ^bool = nil,
+	shell_hash := false,
+	backtick_escape := false,
+) {
+	if spec == nil || len(text) == 0 do return
 	n := len(text)
 	i := 0
 	iters := 0
@@ -218,7 +255,7 @@ tokenize :: proc(text: []u8, lang: Lang, theme: editor.Theme, out: ^[dynamic]edi
 		b := text[i]
 
 		if len(spec.line_comment) > 0 && _starts_with(text, i, spec.line_comment) {
-			if lang != .Shell || i == 0 || (text[i - 1] != '$' && text[i - 1] != '{') {
+			if !shell_hash || i == 0 || (text[i - 1] != '$' && text[i - 1] != '{') {
 				start := i
 				i += len(spec.line_comment)
 				for i < n && text[i] != '\n' do i += 1
@@ -256,7 +293,7 @@ tokenize :: proc(text: []u8, lang: Lang, theme: editor.Theme, out: ^[dynamic]edi
 		}
 
 		if spec.backtick && b == '`' {
-			end := _scan_quoted(text, i, '`', escape = (lang == .JS_TS), single_line = false)
+			end := _scan_quoted(text, i, '`', escape = backtick_escape, single_line = false)
 			append(out, editor.Span{i, end, theme.string_lit})
 			i = end
 			continue
@@ -291,7 +328,7 @@ tokenize :: proc(text: []u8, lang: Lang, theme: editor.Theme, out: ^[dynamic]edi
 			start := i
 			i += 1
 			for i < n && _is_ident_cont(text[i]) do i += 1
-			if style, ok := _classify_word(text, i, string(text[start:i]), &spec, theme); ok {
+			if style, ok := _classify_word(text, i, string(text[start:i]), spec, theme); ok {
 				append(out, editor.Span{start, i, style})
 			}
 			continue
@@ -302,12 +339,27 @@ tokenize :: proc(text: []u8, lang: Lang, theme: editor.Theme, out: ^[dynamic]edi
 }
 
 @(private)
+_spec_for_path :: proc(s: ^Syntax, path: string) -> (spec: Lang_Spec, shell_hash, backtick_escape, ok: bool) {
+	ext := filepath.ext(path)
+	if ext != "" {
+		for &cl in s.custom {
+			for e in cl.exts do if e == ext {
+				return cl.spec, false, false, true
+			}
+		}
+	}
+	lang := lang_for_path(path)
+	if lang == .None do return {}, false, false, false
+	return SPECS[lang], lang == .Shell, lang == .JS_TS, true
+}
+
+@(private)
 _on_open_or_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	s := (^Syntax)(data)
 	if s.removed || d == nil do return
-	lang := lang_for_path(d.path)
-	if lang == .None {
-		if st, ok := &s.docs[d]; ok {
+	spec, shell_hash, backtick_escape, ok := _spec_for_path(s, d.path)
+	if !ok {
+		if st, has := &s.docs[d]; has {
 			if st.current_job != nil do sync.atomic_store(&st.current_job.cancelled, true)
 			delete_key(&s.docs, d)
 		}
@@ -317,10 +369,12 @@ _on_open_or_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document)
 	state, exists := &s.docs[d]
 	if !exists {
 		s.next_id += 1
-		s.docs[d] = Doc_State{id = s.next_id, lang = lang}
+		s.docs[d] = Doc_State{id = s.next_id, spec = spec, shell_hash = shell_hash, backtick_escape = backtick_escape}
 		state = &s.docs[d]
 	} else {
-		state.lang = lang
+		state.spec = spec
+		state.shell_hash = shell_hash
+		state.backtick_escape = backtick_escape
 	}
 	if rope.length(d.text) > MAX_FILE_BYTES {
 		state.pending = false
@@ -354,7 +408,7 @@ _on_view :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	start, end := _window_around(d.text, top)
 	buf: [WINDOW_MAX]u8 = ---
 	clear(&s.spans)
-	tokenize(rope.read(d.text, start, buf[:end - start]), state.lang, e.theme, &s.spans)
+	tokenize_spec(rope.read(d.text, start, buf[:end - start]), &state.spec, e.theme, &s.spans, nil, state.shell_hash, state.backtick_escape)
 	for &span in s.spans {
 		span.start += start
 		span.end += start
@@ -399,7 +453,9 @@ _schedule :: proc(s: ^Syntax, d: ^editor.Document, state: ^Doc_State) {
 	job.syntax = s
 	job.doc = d
 	job.doc_id = state.id
-	job.lang = state.lang
+	job.spec = state.spec
+	job.shell_hash = state.shell_hash
+	job.backtick_escape = state.backtick_escape
 	job.text = rope.retain(d.text)
 	job.version = d.version
 	job.theme = s.e.theme
@@ -419,7 +475,7 @@ _work :: proc(data: rawptr) {
 	buf := make([]u8, size)
 	defer delete(buf)
 	read_slice := rope.read(job.text, 0, buf)
-	tokenize(read_slice, job.lang, job.theme, &job.spans, &job.cancelled)
+	tokenize_spec(read_slice, &job.spec, job.theme, &job.spans, &job.cancelled, job.shell_hash, job.backtick_escape)
 }
 
 @(private)
@@ -604,4 +660,90 @@ _classify_word :: proc(text: []u8, after: int, word: string, spec: ^Lang_Spec, t
 		}
 	}
 	return {}, false
+}
+
+@(private)
+_load_custom_specs :: proc(s: ^Syntax) {
+	dir, ok := disk.config_path("TZT_SYNTAX_DIR", "syntax")
+	if !ok do return
+	dp := posix.opendir(disk.c_path(dir))
+	if dp == nil do return
+	defer posix.closedir(dp)
+	for entry := posix.readdir(dp); entry != nil; entry = posix.readdir(dp) {
+		name := string(cstring(&entry.d_name[0]))
+		if !strings.has_suffix(name, ".conf") do continue
+		full := strings.join({dir, name}, "/", context.temp_allocator)
+		data, err := os.read_entire_file(full, context.temp_allocator)
+		if err != nil do continue
+		if cl, parsed := _parse_recipe(string(data)); parsed {
+			append(&s.custom, cl)
+		}
+	}
+}
+
+@(private)
+_sort_words :: proc(raw: string) -> string {
+	words := make([dynamic]string, context.temp_allocator)
+	for w in strings.fields(raw, context.temp_allocator) do append(&words, w)
+	if len(words) == 0 do return ""
+	slice.sort(words[:])
+	// Deduplicate so binary search never sees duplicates.
+	out := make([dynamic]string, 0, len(words), context.temp_allocator)
+	for w in words {
+		if len(out) == 0 || out[len(out) - 1] != w do append(&out, w)
+	}
+	return strings.join(out[:], " ")
+}
+
+@(private)
+_parse_recipe :: proc(body: string) -> (cl: Custom_Lang, ok: bool) {
+	rest := body
+	for raw_line in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw_line)
+		if line == "" || strings.has_prefix(line, "#") do continue
+		key, sep, val := strings.partition(line, "=")
+		if sep == "" do continue
+		key = strings.trim_space(key)
+		val = strings.trim_space(val)
+		switch key {
+		case "ext":
+			for e in strings.fields(val, context.temp_allocator) {
+				if strings.has_prefix(e, ".") do append(&cl.exts, strings.clone(e))
+			}
+		case "line-comment":
+			delete(cl.spec.line_comment)
+			cl.spec.line_comment = strings.clone(val)
+		case "block-comment":
+			cl.spec.block_comment = val == "true" || val == "on"
+		case "nested-block":
+			cl.spec.nested_block = val == "true" || val == "on"
+		case "backtick":
+			cl.spec.backtick = val == "true" || val == "on"
+		case "triple-quotes":
+			cl.spec.triple_quotes = val == "true" || val == "on"
+		case "pascal-types":
+			cl.spec.pascal_types = val == "true" || val == "on"
+		case "single-quote":
+			switch val {
+			case "none":   cl.spec.single_quote = .None
+			case "char":   cl.spec.single_quote = .Char_Or_Escape
+			case "rust":   cl.spec.single_quote = .Rust_Char
+			case "escape": cl.spec.single_quote = .String_Escape
+			case "raw":    cl.spec.single_quote = .String_Raw
+			}
+		case "keywords":
+			delete(cl.spec.keywords)
+			cl.spec.keywords = _sort_words(val)
+		case "types":
+			delete(cl.spec.types)
+			cl.spec.types = _sort_words(val)
+		}
+	}
+	if len(cl.exts) == 0 {
+		delete(cl.spec.line_comment)
+		delete(cl.spec.keywords)
+		delete(cl.spec.types)
+		return {}, false
+	}
+	return cl, true
 }

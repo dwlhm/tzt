@@ -130,6 +130,23 @@ state_dir :: proc(sub: string, allocator := context.temp_allocator) -> string {
 	return fmt.aprintf("%s/tzt/%s", strings.trim_suffix(state, "/"), sub, allocator = allocator)
 }
 
+// config_path resolves env_var if set, otherwise XDG_CONFIG_HOME/tzt/rel or
+// HOME/.config/tzt/rel.
+config_path :: proc(env_var, rel: string, allocator := context.temp_allocator) -> (string, bool) {
+	if env_var != "" {
+		if v := os.get_env(env_var, context.temp_allocator); v != "" {
+			return strings.clone(v, allocator), true
+		}
+	}
+	if xdg := os.get_env("XDG_CONFIG_HOME", context.temp_allocator); xdg != "" {
+		return fmt.aprintf("%s/tzt/%s", strings.trim_suffix(xdg, "/"), rel, allocator = allocator), true
+	}
+	if home := os.get_env("HOME", context.temp_allocator); home != "" {
+		return fmt.aprintf("%s/.config/tzt/%s", strings.trim_suffix(home, "/"), rel, allocator = allocator), true
+	}
+	return "", false
+}
+
 // trash_directory creates a unique directory under XDG_STATE_HOME/tzt/trash
 // for items removed by a save.
 trash_directory :: proc() -> (path, err_msg: string) {

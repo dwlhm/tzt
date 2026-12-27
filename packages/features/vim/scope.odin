@@ -40,30 +40,35 @@ _scope_kind :: proc(path: string) -> (kind: _Scope_Kind, hash_comment: bool) {
 	return .Braces, false
 }
 
-// _function_object returns the byte range of the enclosing function (af / if).
 @(private)
-_function_object :: proc(t: ^Text, path: string, from: int, around: bool) -> (start, end: int, kind: Kind, ok: bool) {
-	scope, hash_comment := _scope_kind(path)
-	if scope == .Indent {
-		return _indent_function(t, from, around)
-	}
-	return _brace_function(t, from, around, hash_comment)
+Scope_Target :: enum {
+	Function,
+	Type_Decl,
+	Control,
 }
 
-// _indent_function finds the enclosing def/async def/class block by indentation.
+// _scope_object returns the byte range of the enclosing scope (af/if, ac/ic, ao/io).
 @(private)
-_indent_function :: proc(t: ^Text, from: int, around: bool) -> (start, end: int, kind: Kind, ok: bool) {
+_scope_object :: proc(t: ^Text, path: string, from: int, target: Scope_Target, around: bool) -> (start, end: int, kind: Kind, ok: bool) {
+	scope, hash_comment := _scope_kind(path)
+	if scope == .Indent {
+		return _indent_scope(t, from, target, around)
+	}
+	return _brace_scope(t, from, target, around, hash_comment)
+}
+
+// _indent_scope finds the enclosing indentation block matching target.
+@(private)
+_indent_scope :: proc(t: ^Text, from: int, target: Scope_Target, around: bool) -> (start, end: int, kind: Kind, ok: bool) {
 	text := t.flow.text
 	cur_line := line_of(t, from)
 	last_ln := layout.last_line(text)
 
-	// Walk upward to find the enclosing function header line.
 	header_line := -1
 	header_indent := 0
 	cur_indent, cur_blank := _line_indent(t, cur_line)
 
-	// If cursor is on a header line itself, use it directly.
-	if !cur_blank && _is_indent_header(t, cur_line) {
+	if !cur_blank && _is_indent_target(t, cur_line, target) {
 		header_line = cur_line
 		header_indent = cur_indent
 	} else {
@@ -76,7 +81,7 @@ _indent_function :: proc(t: ^Text, from: int, around: bool) -> (start, end: int,
 			if blank do continue
 			if ind < min_indent {
 				min_indent = ind
-				if _is_indent_header(t, ln) {
+				if _is_indent_target(t, ln, target) {
 					header_line = ln
 					header_indent = ind
 					break
@@ -126,18 +131,31 @@ _line_indent :: proc(t: ^Text, line: int) -> (indent: int, blank: bool) {
 }
 
 @(private)
-_is_indent_header :: proc(t: ^Text, line: int) -> bool {
+_is_indent_target :: proc(t: ^Text, line: int, target: Scope_Target) -> bool {
 	text := t.flow.text
 	ls, le := rope.line_start(text, line), rope.line_end(text, line)
 	buf: [256]u8
 	raw := string(rope.read(text, ls, buf[:min(le - ls, len(buf))]))
 	trimmed := strings.trim_left_space(raw)
-	return(
-		strings.has_prefix(trimmed, "def ") ||
-		strings.has_prefix(trimmed, "async def ") ||
-		strings.has_prefix(trimmed, "class ") ||
-		strings.has_prefix(trimmed, "proc ") \
-	)
+	switch target {
+	case .Function:
+		return strings.has_prefix(trimmed, "def ") || strings.has_prefix(trimmed, "async def ") || strings.has_prefix(trimmed, "proc ")
+	case .Type_Decl:
+		return strings.has_prefix(trimmed, "class ")
+	case .Control:
+		return(
+			strings.has_prefix(trimmed, "if ") ||
+			strings.has_prefix(trimmed, "elif ") ||
+			strings.has_prefix(trimmed, "else:") ||
+			strings.has_prefix(trimmed, "for ") ||
+			strings.has_prefix(trimmed, "while ") ||
+			strings.has_prefix(trimmed, "match ") ||
+			strings.has_prefix(trimmed, "try:") ||
+			strings.has_prefix(trimmed, "except") ||
+			strings.has_prefix(trimmed, "with ") \
+		)
+	}
+	return false
 }
 
 @(private)
@@ -173,9 +191,9 @@ _scan_brace_pairs :: proc(buf: []u8, hash_comment: bool) -> [dynamic]_Brace_Pair
 	return pairs
 }
 
-// _brace_function finds the enclosing brace-delimited function around from.
+// _brace_scope finds the enclosing brace-delimited block matching target around from.
 @(private)
-_brace_function :: proc(t: ^Text, from: int, around, hash_comment: bool) -> (start, end: int, kind: Kind, ok: bool) {
+_brace_scope :: proc(t: ^Text, from: int, target: Scope_Target, around, hash_comment: bool) -> (start, end: int, kind: Kind, ok: bool) {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	text := t.flow.text
 	if rope.length(text) == 0 do return
@@ -185,7 +203,6 @@ _brace_function :: proc(t: ^Text, from: int, around, hash_comment: bool) -> (sta
 	rel_from := clamp(from - win_start, 0, len(buf))
 	pairs := _scan_brace_pairs(buf, hash_comment)
 
-	// Pick the best function-like brace pair enclosing rel_from (or starting on rel_from's line).
 	cur_line_start := _buf_line_start(buf, rel_from)
 	cur_line_end := _buf_line_end(buf, rel_from)
 	best := -1
@@ -193,10 +210,9 @@ _brace_function :: proc(t: ^Text, from: int, around, hash_comment: bool) -> (sta
 
 	for p, idx in pairs {
 		hdr_start := _brace_header_start(buf, p.open)
-		// Encloses cursor, or cursor is on the header line of this function.
 		covers := (hdr_start <= rel_from && rel_from <= p.close) || (hdr_start >= cur_line_start && p.open <= cur_line_end)
 		if !covers do continue
-		if !_is_brace_func_header(buf, hdr_start, p.open) do continue
+		if !_is_brace_target(buf, hdr_start, p.open, target) do continue
 		// Prefer innermost function if nested, but ignore non-function blocks (already filtered above).
 		if best < 0 || p.depth > best_depth || (p.depth == best_depth && p.open > pairs[best].open) {
 			best = idx
@@ -326,9 +342,9 @@ _argument_object :: proc(t: ^Text, path: string, from: int, around: bool) -> (st
 	return win_start + prev_e, win_start + trim_e, .Exclusive, true
 }
 
-// function_jump moves forward (]f) or backward ([f) by count function headers.
+// scope_jump moves forward (]f/]c) or backward ([f/[c) by count headers.
 @(private)
-function_jump :: proc(t: ^Text, path: string, from: int, forward: bool, count: int) -> Motion {
+scope_jump :: proc(t: ^Text, path: string, from: int, target: Scope_Target, forward: bool, count: int) -> Motion {
 	runtime.DEFAULT_TEMP_ALLOCATOR_TEMP_GUARD()
 	scope, hash_comment := _scope_kind(path)
 	text := t.flow.text
@@ -345,7 +361,7 @@ function_jump :: proc(t: ^Text, path: string, from: int, forward: bool, count: i
 		if forward {
 			for ln := cur_line + 1; ln <= last_ln && scanned < JUMP_SCAN; ln += 1 {
 				scanned += rope.line_end(text, ln) - rope.line_start(text, ln) + 1
-				if _is_indent_header(t, ln) {
+				if _is_indent_target(t, ln, target) {
 					found_line = ln
 					remaining -= 1
 					if remaining == 0 do break
@@ -354,7 +370,7 @@ function_jump :: proc(t: ^Text, path: string, from: int, forward: bool, count: i
 		} else {
 			for ln := cur_line - 1; ln >= 0 && scanned < JUMP_SCAN; ln -= 1 {
 				scanned += rope.line_end(text, ln) - rope.line_start(text, ln) + 1
-				if _is_indent_header(t, ln) {
+				if _is_indent_target(t, ln, target) {
 					found_line = ln
 					remaining -= 1
 					if remaining == 0 do break
@@ -369,7 +385,7 @@ function_jump :: proc(t: ^Text, path: string, from: int, forward: bool, count: i
 			headers := make([dynamic]int, 0, len(pairs), context.temp_allocator)
 			for p in pairs {
 				hdr := _brace_header_start(buf, p.open)
-				if !_is_brace_func_header(buf, hdr, p.open) do continue
+				if !_is_brace_target(buf, hdr, p.open, target) do continue
 				ln := rope.line_of(text, win_start + hdr)
 				if (forward && ln > cur_line) || (!forward && ln < cur_line) {
 					append(&headers, ln)
@@ -493,12 +509,11 @@ _brace_header_start :: proc(buf: []u8, open: int) -> int {
 // _is_brace_func_header decides by common convention whether [hdr_start, open)
 // looks like a function definition (and not a control-flow or type block).
 @(private)
-_is_brace_func_header :: proc(buf: []u8, hdr_start, open: int) -> bool {
+_is_brace_target :: proc(buf: []u8, hdr_start, open: int, target: Scope_Target) -> bool {
 	if open <= hdr_start do return false
 	header := strings.trim_space(string(buf[hdr_start:open]))
 	if len(header) == 0 do return false
 
-	// Reject common control-flow and data-type blocks.
 	first_word := header
 	for ch, i in header {
 		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || ch == '_') {
@@ -506,19 +521,56 @@ _is_brace_func_header :: proc(buf: []u8, hdr_start, open: int) -> bool {
 			break
 		}
 	}
+	is_ctrl := false
 	switch first_word {
-	case "if", "else", "for", "while", "switch", "match", "catch", "try", "do", "select", "loop", "defer", "when", "unsafe", "struct", "enum", "union", "type":
-		return false
+	case "if", "else", "for", "while", "switch", "match", "catch", "try", "do", "select", "loop", "defer", "when":
+		is_ctrl = true
 	}
-	// Reject `name :: struct {`, `name :: enum {`, `name :: union {`.
-	if strings.contains(header, "struct") || strings.contains(header, "enum") || strings.contains(header, "union") {
-		if !strings.contains(header, "proc") && !strings.contains(header, "fn ") && !strings.contains(header, "func ") {
-			return false
+	is_type := first_word == "struct" || first_word == "enum" || first_word == "union" || first_word == "class" ||
+		first_word == "interface" || first_word == "trait" || first_word == "impl" || first_word == "type" ||
+		((strings.contains(header, "struct") || strings.contains(header, "enum") || strings.contains(header, "union")) &&
+			!strings.contains(header, "proc") && !strings.contains(header, "fn ") && !strings.contains(header, "func "))
+
+	switch target {
+	case .Control:
+		return is_ctrl
+	case .Type_Decl:
+		return is_type
+	case .Function:
+		if is_ctrl || is_type || first_word == "unsafe" do return false
+		if strings.contains(header, "proc") || strings.contains(header, "fn ") || strings.contains(header, "func ") || strings.contains(header, "function") {
+			return true
+		}
+		return strings.contains(header, "(") && strings.contains(header, ")")
+	}
+	return false
+}
+
+// expand_selection finds the smallest structural range strictly larger than [cur_start, cur_end).
+@(private)
+expand_selection :: proc(t: ^Text, path: string, cur_start, cur_end: int) -> (best_start, best_end: int, ok: bool) {
+	Cand :: struct {
+		ch:     rune,
+		around: bool,
+	}
+	CANDS := [?]Cand {
+		{'w', false}, {'a', false}, {'a', true},
+		{'"', false}, {'"', true}, {'\'', false}, {'\'', true},
+		{'(', false}, {'(', true}, {'[', false}, {'[', true}, {'{', false}, {'{', true},
+		{'o', false}, {'o', true}, {'f', false}, {'f', true}, {'c', false}, {'c', true},
+	}
+	cur_len := cur_end - cur_start
+	best_len := max(int)
+	for cand in CANDS {
+		s, e, _, found := object(t, path, cur_start, cand.ch, cand.around)
+		if !found || s > cur_start || e < cur_end || e - s <= cur_len do continue
+		if e - s < best_len {
+			best_start, best_end, best_len, ok = s, e, e - s, true
 		}
 	}
-	// Positive common-convention signals: proc/fn/func/function keyword, or a parameter list `(...)`.
-	if strings.contains(header, "proc") || strings.contains(header, "fn ") || strings.contains(header, "func ") || strings.contains(header, "function") {
-		return true
+	total := rope.length(t.flow.text)
+	if !ok && total > cur_len {
+		return 0, total, true
 	}
-	return strings.contains(header, "(") && strings.contains(header, ")")
+	return
 }

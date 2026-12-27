@@ -55,7 +55,7 @@ rows_agree_on_random_text :: proc(t: ^testing.T) {
 		for _ in 0 ..< rand.int_max(120) do append(&bytes, rand.choice(PIECES))
 		text := rope.from_bytes(&pool, bytes[:])
 		defer rope.release(&pool, text)
-		expect_rows_agree(t, {text, 4 + rand.int_max(30), leading_tab if round % 2 == 0 else nil})
+		expect_rows_agree(t, {text = text, width = 4 + rand.int_max(30), margin = leading_tab if round % 2 == 0 else nil})
 	}
 }
 
@@ -69,7 +69,7 @@ rows_agree_on_a_very_long_line :: proc(t: ^testing.T) {
 	for len(bytes) < 5 * layout.SEGMENT do append(&bytes, "x漢" if len(bytes) % 7 > 0 else "y")
 	text := rope.from_bytes(&pool, bytes[:])
 	defer rope.release(&pool, text)
-	expect_rows_agree(t, {text, 97, nil})
+	expect_rows_agree(t, {text = text, width = 97})
 }
 
 @(test)
@@ -80,7 +80,7 @@ columns_go_both_ways :: proc(t: ^testing.T) {
 	line := "a\t漢b"
 	text := rope.from_bytes(&pool, transmute([]u8)line)
 	defer rope.release(&pool, text)
-	f := layout.Flow{text, 80, nil}
+	f := layout.Flow{text = text, width = 80}
 	columns := []int{0, 1, 8, 10, 11}
 	offsets := []int{0, 1, 2, 5, 6}
 	for c, i in columns {

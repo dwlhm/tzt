@@ -6,6 +6,7 @@ import "core:os"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
+import "tzt:disk"
 import "tzt:editor"
 import "tzt:keys"
 
@@ -31,6 +32,7 @@ add :: proc(e: ^editor.Editor) -> ^Config {
 	c := new(Config)
 	c.inner = e.keyboard
 	e.keyboard = {press = press, settle = settle, data = c}
+	editor.add_command(e, "set", {run = _cmd_set})
 	_load(c, e)
 	return c
 }
@@ -61,7 +63,6 @@ press :: proc(e: ^editor.Editor, data: rawptr, key: keys.Key) {
 
 	// diverged: flush buffered keys, then process the new key fresh
 	last := c.pending[len(c.pending) - 1]
-	last.text = strings.clone(last.text)
 	for i in 0 ..< len(c.pending) - 1 {
 		_forward_press(e, c, c.pending[i])
 		delete(c.pending[i].text)
@@ -149,7 +150,7 @@ _token_matches_key :: proc(t: Token, k: keys.Key) -> bool {
 
 @(private)
 _load :: proc(c: ^Config, e: ^editor.Editor) {
-	path, ok := _config_path(context.temp_allocator)
+	path, ok := disk.config_path("TZT_CONFIG", "config")
 	if !ok do return
 	data, err := os.read_entire_file(path, context.temp_allocator)
 	if err != nil do return
@@ -162,20 +163,6 @@ _load :: proc(c: ^Config, e: ^editor.Editor) {
 		if i < 0 do break
 		s = s[i + 1:]
 	}
-}
-
-@(private)
-_config_path :: proc(allocator := context.allocator) -> (string, bool) {
-	if v := os.get_env("TZT_CONFIG", context.temp_allocator); v != "" {
-		return strings.clone(v, allocator), true
-	}
-	if xdg := os.get_env("XDG_CONFIG_HOME", context.temp_allocator); xdg != "" {
-		return strings.join({xdg, "tzt/config"}, "/", allocator), true
-	}
-	if home := os.get_env("HOME", context.temp_allocator); home != "" {
-		return strings.join({home, ".config/tzt/config"}, "/", allocator), true
-	}
-	return "", false
 }
 
 @(private)
@@ -212,21 +199,56 @@ _forward_config :: proc(e: ^editor.Editor, raw, rest, target_cmd: string, requir
 }
 
 @(private)
-_parse_set :: proc(e: ^editor.Editor, raw, rest: string) {
-	key, val_rest := _next_field(rest)
-	val, extra := _next_field(val_rest)
-	if strings.trim_space(extra) != "" || (val != "on" && val != "off") {
-		editor.fail(e, "Bad config line: %s", raw)
+_cmd_set :: proc(e: ^editor.Editor, _: rawptr, args: string, _: bool) {
+	rest := strings.trim_space(args)
+	if rest == "" {
+		o := e.options
+		editor.say(
+			e,
+			"tab-width=%d expandtab=%s relative-number=%s wrap=%s",
+			o.tab_width,
+			"on" if o.expand_tab else "off",
+			"on" if o.relative_number else "off",
+			"on" if o.wrap else "off",
+		)
 		return
 	}
+	if !_apply_set_line(e, rest) do editor.fail(e, "Bad option: %s", rest)
+}
+
+@(private)
+_parse_set :: proc(e: ^editor.Editor, raw, rest: string) {
+	if !_apply_set_line(e, rest) do editor.fail(e, "Bad config line: %s", raw)
+}
+
+@(private)
+_apply_set_line :: proc(e: ^editor.Editor, rest: string) -> bool {
+	key, val_rest := _next_field(rest)
+	val, extra := _next_field(val_rest)
+	if strings.trim_space(extra) != "" do return false
+	if key == "tab-width" {
+		n, ok := strconv.parse_int(val, 10)
+		if !ok || n < 1 || n > 16 do return false
+		e.options.tab_width = n
+		return true
+	}
+	if val != "on" && val != "off" do return false
+	on := val == "on"
 	switch key {
+	case "expandtab":
+		e.options.expand_tab = on
+	case "relative-number":
+		e.options.relative_number = on
+	case "wrap":
+		e.options.wrap = on
 	case "lsp-auto":
 		editor.run(e, "lsp-auto", val)
 	case "format-on-save":
 		editor.run(e, "lsp-format-on-save", val)
 	case:
-		editor.fail(e, "Bad config line: %s", raw)
+		return false
 	}
+	return true
 }
 
 @(private)

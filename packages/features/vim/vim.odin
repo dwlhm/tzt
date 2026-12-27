@@ -3,7 +3,9 @@ package vim
 // Vim's grammar on the editor's public API: counts, operators, motions, text
 // objects, visual selection, registers and the dot command.
 
+import "core:fmt"
 import "core:path/filepath"
+import "core:strconv"
 import "core:strings"
 import "core:unicode"
 import "core:unicode/utf8"
@@ -76,18 +78,25 @@ Block_Insert :: struct {
 	size:   int, // of the document when it began
 }
 
+@(private)
+Register :: struct {
+	node:     ^rope.Node,
+	linewise: bool,
+}
+
 Vim :: struct {
 	mode:          Mode,
 	count:         int, // 0: none typed
-	operator:      rune, // d c y > <, or 0
+	operator:      rune, // d c y > < !, or 0
 	op_count:      int, // the count typed before the operator
-	waiting:       rune, // the key that needs one more: g f F t T r z i a " m ' ` q @, c for gc
+	waiting:       rune, // the key that needs one more: g f F t T r z i a " m ' ` q @ w, c for gc
 	anchor:        int, // where the visual selection began
 	block_insert:  Block_Insert,
 	last_find:     Find,
-	clipboard:     bool, // this command names the "+ register
+	reg_name:      rune, // 0 unnamed, '+' clipboard, 'a'..'z' named, 'A'..'Z' append
 	register:      ^rope.Node,
 	linewise:      bool, // the register holds whole lines
+	registers:     [26]Register,
 	pool:          ^rope.Pool,
 
 	recording:     [dynamic]keys.Key, // the command being typed
@@ -105,6 +114,9 @@ Vim :: struct {
 	last_macro:    u8, // 'a'..'z' for @@, or 0
 	macro_depth:   int,
 	macro_aborted: bool,
+	filter_start:  int,
+	filter_end:    int,
+	sel_stack:     [dynamic][2]int,
 }
 
 add :: proc(e: ^editor.Editor) -> ^Vim {
@@ -117,6 +129,7 @@ add :: proc(e: ^editor.Editor) -> ^Vim {
 
 remove :: proc(v: ^Vim) {
 	rope.release(v.pool, v.register)
+	for r in v.registers do rope.release(v.pool, r.node)
 	_forget_keys(&v.recording)
 	_forget_keys(&v.repeatable)
 	_forget_keys(&v.macro_buf)
@@ -124,6 +137,7 @@ remove :: proc(v: ^Vim) {
 	delete(v.repeatable)
 	delete(v.macro_buf)
 	delete(v.jumps)
+	delete(v.sel_stack)
 	for &m in v.macros {
 		_forget_keys(&m)
 		delete(m)
@@ -171,7 +185,7 @@ press :: proc(e: ^editor.Editor, data: rawptr, key: keys.Key) {
 	}
 
 	if e.current == document && e.current.version != version do v.changed = true
-	finished := v.mode == .Normal && v.waiting == 0 && v.operator == 0 && v.count == 0 && !v.clipboard
+	finished := v.mode == .Normal && v.waiting == 0 && v.operator == 0 && v.count == 0 && v.reg_name == 0
 	if finished && !v.repeating {
 		if v.changed && len(v.recording) > 0 do v.recording, v.repeatable = v.repeatable, v.recording
 		_forget_keys(&v.recording)
@@ -187,7 +201,7 @@ _is_escape :: proc(key: keys.Key) -> bool {
 @(private)
 _escape :: proc(e: ^editor.Editor, v: ^Vim) {
 	d := e.current
-	idle_normal := v.mode == .Normal && v.waiting == 0 && v.operator == 0 && v.count == 0 && !v.clipboard
+	idle_normal := v.mode == .Normal && v.waiting == 0 && v.operator == 0 && v.count == 0 && v.reg_name == 0
 	if v.mode == .Insert {
 		repeated := _repeat_below(e, v) // still part of the insert's undo step
 		buffer.group_end(&d.buffer)
@@ -240,11 +254,13 @@ _mouse_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) -> bool {
 @(private)
 _reset :: proc(v: ^Vim) {
 	v.count, v.op_count, v.operator, v.waiting = 0, 0, 0, 0
-	v.clipboard = false
+	v.reg_name = 0
 }
 
 @(private)
 _set_mode :: proc(e: ^editor.Editor, v: ^Vim, mode: Mode) {
+	if mode != .Insert && e.popup.active do editor.popup_close(e)
+	if mode == .Normal || mode == .Insert do clear(&v.sel_stack)
 	v.mode = mode
 	e.mode = MODE_NAMES[mode]
 	e.shape = .Bar if mode == .Insert else .Block
@@ -589,7 +605,7 @@ _waited :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 	waiting := v.waiting
 	v.waiting = 0
 	if waiting == 'w' {
-		_window_key(e, key)
+		_window_key(e, key, v.count)
 		_reset(v)
 		return
 	}
@@ -702,14 +718,15 @@ _waited :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 			editor.place(e, rows - 1)
 		}
 	case '"':
-		if c == '+' {
-			v.clipboard = true
+		if c == '+' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') {
+			v.reg_name = c
 			return
 		}
-		editor.fail(e, "Only the \"+ register can be named")
+		editor.fail(e, "Unknown register")
 	case '[', ']':
-		if c == 'f' {
-			m := function_jump(&t, d.path, d.view.cursor, waiting == ']', _count(v))
+		if c == 'f' || c == 'c' {
+			target := Scope_Target.Function if c == 'f' else Scope_Target.Type_Decl
+			m := scope_jump(&t, d.path, d.view.cursor, target, waiting == ']', _count(v))
 			_move(e, v, &t, m, true, key)
 			return
 		}
@@ -748,6 +765,10 @@ _operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Ki
 		if operator != 'c' do _set_mode(e, v, .Normal)
 	}
 	if kind != .Linewise {
+		if operator == '!' {
+			_start_filter(e, v, text, first, last)
+			return
+		}
 		if operator == '>' || operator == '<' {
 			_shift(e, t, first, last, operator == '>')
 			return
@@ -766,6 +787,8 @@ _operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Ki
 	}
 	whole, after_whole := rope.line_start(text, first), rope.line_start(text, last + 1)
 	switch operator {
+	case '!':
+		_start_filter(e, v, text, first, last)
 	case '>', '<':
 		_shift(e, t, first, last, operator == '>')
 	case 'y':
@@ -787,6 +810,23 @@ _operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Ki
 }
 
 @(private)
+_start_filter :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, first, last: int) {
+	v.filter_start = rope.line_start(text, first)
+	v.filter_end = rope.line_start(text, last + 1)
+	editor.ask(e, "!", v, _submit_filter)
+}
+
+@(private)
+_submit_filter :: proc(e: ^editor.Editor, data: rawptr, text: string) {
+	v := (^Vim)(data)
+	cmd := strings.trim_space(text)
+	if cmd == "" do return
+	buf: [64]u8
+	prefix := fmt.bprintf(buf[:], "%d %d ", v.filter_start, v.filter_end)
+	editor.run(e, "shell-filter", strings.concatenate({prefix, cmd}, context.temp_allocator))
+}
+
+@(private)
 _yank :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, start, end: int, linewise: bool) {
 	_keep(e, v, rope.slice(v.pool, text, start, end), linewise)
 }
@@ -797,7 +837,20 @@ _keep :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, linewise: bool) {
 	rope.release(v.pool, v.register)
 	v.register = text
 	v.linewise = linewise
-	if !v.clipboard do return
+	if v.reg_name >= 'a' && v.reg_name <= 'z' {
+		slot := &v.registers[v.reg_name - 'a']
+		rope.release(v.pool, slot.node)
+		slot.node = rope.retain(text)
+		slot.linewise = linewise
+		return
+	}
+	if v.reg_name >= 'A' && v.reg_name <= 'Z' {
+		slot := &v.registers[v.reg_name - 'A']
+		_append_text(v, &slot.node, text)
+		slot.linewise = slot.linewise || linewise
+		return
+	}
+	if v.reg_name != '+' do return
 	size := rope.length(v.register)
 	if size > CLIPBOARD_MAX {
 		editor.fail(e, "Too much for the system clipboard (%d bytes)", size)
@@ -821,7 +874,16 @@ _append_text :: proc(v: ^Vim, to: ^^rope.Node, more: ^rope.Node) {
 
 @(private)
 _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
-	if v.register == nil {
+	src := v.register
+	linewise := v.linewise
+	if v.reg_name >= 'a' && v.reg_name <= 'z' {
+		r := v.registers[v.reg_name - 'a']
+		src, linewise = r.node, r.linewise
+	} else if v.reg_name >= 'A' && v.reg_name <= 'Z' {
+		r := v.registers[v.reg_name - 'A']
+		src, linewise = r.node, r.linewise
+	}
+	if src == nil {
 		editor.fail(e, "Nothing to paste")
 		return
 	}
@@ -831,12 +893,12 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 	defer rope.release(v.pool, pasted)
 	newline := rope.from_bytes(v.pool, {'\n'})
 	defer rope.release(v.pool, newline)
-	ends_line := rope.line_of(v.register, rope.length(v.register) - 1) < rope.line_of(v.register, rope.length(v.register))
+	ends_line := rope.line_of(src, rope.length(src) - 1) < rope.line_of(src, rope.length(src))
 	for _ in 0 ..< min(_count(v), 1000) {
-		_append_text(v, &pasted, v.register)
-		if v.linewise && !ends_line do _append_text(v, &pasted, newline)
+		_append_text(v, &pasted, src)
+		if linewise && !ends_line do _append_text(v, &pasted, newline)
 	}
-	if !v.linewise {
+	if !linewise {
 		line := line_of(t, d.view.cursor)
 		at := d.view.cursor
 		if below && at < line_end(t, line) do at = after(t, at)
@@ -996,7 +1058,7 @@ _toggle_comment :: proc(e: ^editor.Editor, t: ^Text, first, last, cursor: int) {
 @(private)
 _shift :: proc(e: ^editor.Editor, t: ^Text, first, last: int, right: bool) {
 	if !_few_lines(e, first, last) do return
-	unit := _indent_unit(t, first)
+	unit := _indent_unit(e, t, first)
 	node := rope.from_bytes(&e.pool, transmute([]u8)unit)
 	defer rope.release(&e.pool, node)
 	edits := make([dynamic]buffer.Edit, context.temp_allocator)
@@ -1019,13 +1081,17 @@ _shift :: proc(e: ^editor.Editor, t: ^Text, first, last: int, right: bool) {
 }
 
 @(private)
-SPACES :: "        "
+SPACES :: "                "
 
-// _indent_unit is one step of indentation as the lines around line have it.
+// _indent_unit is one step of indentation as configured or as nearby lines have it.
 @(private)
-_indent_unit :: proc(t: ^Text, line: int) -> string {
-	NEAR :: 100
+_indent_unit :: proc(e: ^editor.Editor, t: ^Text, line: int) -> string {
 	spaces := SPACES
+	if e.options.expand_tab {
+		w := clamp(e.options.tab_width, 1, len(SPACES))
+		return spaces[:w]
+	}
+	NEAR :: 100
 	b := Bytes{text = t.flow.text}
 	smallest := len(SPACES) + 1
 	for near in max(line - NEAR, 0) ..= min(line + NEAR, layout.last_line(t.flow.text)) {
@@ -1084,7 +1150,7 @@ _action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) {
 	c := key.char if key.name == .Char && key.mods == {} else 0
 	if key.name == .Delete do c = 'x'
 	switch c {
-	case 'd', 'c', 'y', '>', '<':
+	case 'd', 'c', 'y', '>', '<', '!':
 		v.operator, v.op_count, v.count = c, v.count, 0
 		return
 	case 'x', 's':
@@ -1360,11 +1426,13 @@ _control_action :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key, count: int) {
 			_record_jump(v, e.current, e.current.view.cursor)
 			editor.show(e, e.previous)
 		}
+	case key.char == 'p':
+		editor.run(e, "pick")
 	}
 }
 
 @(private)
-_window_key :: proc(e: ^editor.Editor, key: keys.Key) {
+_window_key :: proc(e: ^editor.Editor, key: keys.Key, count: int) {
 	#partial switch key.name {
 	case .Left:
 		editor.run(e, "pane-left")
@@ -1380,6 +1448,8 @@ _window_key :: proc(e: ^editor.Editor, key: keys.Key) {
 		return
 	}
 	if key.name != .Char || (key.mods != {} && key.mods != {.Ctrl}) do return
+	buf: [16]u8
+	arg := strconv.write_int(buf[:], i64(count), 10) if count > 0 else ""
 	switch key.char {
 	case 'v':
 		editor.run(e, "vsplit")
@@ -1397,6 +1467,16 @@ _window_key :: proc(e: ^editor.Editor, key: keys.Key) {
 		editor.run(e, "pane-close")
 	case 'o':
 		editor.run(e, "only")
+	case '>':
+		editor.run(e, "pane-wider", arg)
+	case '<':
+		editor.run(e, "pane-narrower", arg)
+	case '+':
+		editor.run(e, "pane-taller", arg)
+	case '-':
+		editor.run(e, "pane-shorter", arg)
+	case '=':
+		editor.run(e, "pane-equal")
 	}
 }
 
@@ -1416,8 +1496,28 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) {
 		_reset(v)
 		return
 	}
+	if key.name == .Enter || c == '+' {
+		if ns, ne, ok := expand_selection(t, d.path, start, end); ok && ne > ns {
+			append(&v.sel_stack, [2]int{start, end})
+			_set_mode(e, v, .Visual)
+			v.anchor = ns
+			editor.move(d, glyph.prev(d.text, ne))
+		}
+		_reset(v)
+		return
+	}
+	if key.name == .Backspace || c == '-' {
+		if len(v.sel_stack) > 0 {
+			prev := pop(&v.sel_stack)
+			_set_mode(e, v, .Visual)
+			v.anchor = prev[0]
+			editor.move(d, glyph.prev(d.text, max(prev[1], prev[0] + 1)))
+		}
+		_reset(v)
+		return
+	}
 	switch c {
-	case 'd', 'x', 'c', 's', 'y', '>', '<':
+	case 'd', 'x', 'c', 's', 'y', '>', '<', '!':
 		v.operator = 'd' if c == 'x' else 'c' if c == 's' else c
 		_operate(e, v, t, start, end, kind)
 		return
@@ -1437,12 +1537,14 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, key: keys.Key) {
 		editor.move(d, start)
 	case 'p':
 		// The selection is replaced; what it held is not kept.
+		reg_name := v.reg_name
 		register, linewise := rope.retain(v.register), v.linewise
 		buffer.group_begin(&d.buffer)
+		v.reg_name = 0
 		v.operator = 'd'
 		_operate(e, v, t, start, end, kind)
 		rope.release(v.pool, v.register)
-		v.register, v.linewise = register, linewise
+		v.register, v.linewise, v.reg_name = register, linewise, reg_name
 		now := text_of(e)
 		_paste(e, v, &now, false)
 		buffer.group_end(&d.buffer)
@@ -1555,12 +1657,25 @@ _indent :: proc(t: ^Text, line, text_from: int) -> string {
 	return string(rope.read(t.flow.text, start, bytes))
 }
 
-// _new_line breaks the line at the cursor and repeats its indentation.
+// _new_line breaks the line at the cursor and repeats its indentation,
+// adding one indent unit after a block opener ({, (, [, :).
 @(private)
 _new_line :: proc(e: ^editor.Editor, t: ^Text, indent_to: int) {
 	cursor := e.current.view.cursor
-	indent := _indent(t, line_of(t, cursor), min(indent_to, cursor))
-	_type(e, strings.concatenate({"\n", indent}, context.temp_allocator))
+	line := line_of(t, cursor)
+	indent := _indent(t, line, min(indent_to, cursor))
+	extra := ""
+	line_start := layout.text_start(t.flow, line)
+	if cursor > line_start {
+		b := Bytes{text = t.flow.text}
+		p := cursor - 1
+		for p > line_start && (byte_at(&b, p) == ' ' || byte_at(&b, p) == '\t') do p -= 1
+		last_ch := byte_at(&b, p)
+		if last_ch == '{' || last_ch == '(' || last_ch == '[' || last_ch == ':' {
+			extra = _indent_unit(e, t, line)
+		}
+	}
+	_type(e, strings.concatenate({"\n", indent, extra}, context.temp_allocator))
 }
 
 // _type inserts text at the cursor. At the very end of the document a line
@@ -1592,6 +1707,22 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 		}
 		editor.change(e, start, cursor, nil, start)
 	}
+	if e.popup.active {
+		#partial switch key.name {
+		case .Down:
+			editor.run(e, "lsp-complete")
+			return
+		case .Up:
+			editor.run(e, "lsp-complete-prev")
+			return
+		case .Enter:
+			editor.popup_close(e)
+			return
+		}
+		if key.name != .Char || key.mods != {.Ctrl} || (key.char != 'n' && key.char != 'p' && key.char != ' ') {
+			editor.popup_close(e)
+		}
+	}
 	#partial switch key.name {
 	case .Paste:
 		// Terminals send line breaks inside a paste as carriage returns.
@@ -1601,7 +1732,7 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 	case .Enter:
 		_new_line(e, &t, first_nonblank(&t, line))
 	case .Tab:
-		editor.insert(e, cursor, cursor, _indent_unit(&t, line))
+		editor.insert(e, cursor, cursor, _indent_unit(e, &t, line))
 	case .Backspace:
 		erase_to(e, &t, line, glyph.prev(d.text, cursor))
 	case .Delete:
@@ -1618,9 +1749,27 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 			}
 			if key.char == 'u' do erase_to(e, &t, line, layout.text_start(t.flow, line))
 			if key.char == 'n' || key.char == ' ' do editor.run(e, "lsp-complete")
+			if key.char == 'p' do editor.run(e, "lsp-complete-prev")
 			return
 		}
 		if key.mods != {} do return
+		if key.char == '}' {
+			ls := layout.text_start(t.flow, line)
+			if cursor > ls && first_nonblank(&t, line) >= cursor {
+				unit := _indent_unit(e, &t, line)
+				b := Bytes{text = d.text}
+				dedent := 0
+				if byte_at(&b, cursor - 1) == '\t' {
+					dedent = 1
+				} else {
+					for dedent < len(unit) && cursor - dedent > ls && byte_at(&b, cursor - dedent - 1) == ' ' do dedent += 1
+				}
+				if dedent > 0 {
+					editor.insert(e, cursor - dedent, cursor, "}")
+					return
+				}
+			}
+		}
 		bytes, size := utf8.encode_rune(key.char)
 		editor.insert(e, cursor, cursor, string(bytes[:size]))
 	case:

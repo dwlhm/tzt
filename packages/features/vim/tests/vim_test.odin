@@ -5,6 +5,7 @@ import "core:strings"
 import "core:testing"
 import "tzt:buffer"
 import "tzt:editor"
+import "tzt:rope"
 import "tzt:testkit"
 
 // What Neovim does with the same text and keys: scripts/vim_oracle.py.
@@ -590,4 +591,68 @@ the_mouse_clicks_and_scrolls :: proc(t: ^testing.T) {
 	testing.expect(t, k.e.active_pane != right, "the border chooses nothing")
 	click(t, &k, "\x1b[<0;27;1M", 1)
 	testing.expect_value(t, k.e.active_pane, right)
+}
+
+@(test)
+named_registers_store_append_and_paste :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	testkit.put(&k, "alpha\nbeta\ngamma\n")
+	// Yank line 1 into "a, line 2 into "b, append line 3 into "A.
+	testkit.press(&k, "\"ayyj\"byyj\"Ayy")
+	// Paste "b then "a at bottom.
+	testkit.press(&k, "\"bp\"ap")
+	testing.expect_value(t, testkit.text(&k), "alpha\nbeta\ngamma\nbeta\nalpha\ngamma\n")
+
+	// Characterwise yank + append + visual paste from "c.
+	testkit.put(&k, "foo bar baz")
+	testkit.press(&k, "\"cyw$b\"Cyw0ve\"cp")
+	testing.expect_value(t, testkit.text(&k), "foo baz bar baz")
+}
+
+@(test)
+structural_type_control_incremental_selection_and_smart_indent :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	// ac/ic on struct and ]c/[c jumps.
+	src := "Point :: struct {\n    x: int,\n    y: int,\n}\nColor :: enum {\n    Red,\n}\n"
+	testkit.put(&k, src)
+	testkit.press(&k, "jdi" + "c")
+	testing.expect_value(t, testkit.text(&k), "Point :: struct {\n}\nColor :: enum {\n    Red,\n}\n")
+
+	testkit.put(&k, src)
+	testkit.press(&k, "]c")
+	testing.expect_value(t, rope.line_of(k.e.current.text, k.e.current.view.cursor), 4)
+	testkit.press(&k, "[c")
+	testing.expect_value(t, rope.line_of(k.e.current.text, k.e.current.view.cursor), 0)
+
+	// ao/io on control block (if).
+	ctrl := "fn main() {\n    if ok {\n        work()\n    }\n    done()\n}\n"
+	testkit.put(&k, ctrl)
+	testkit.press(&k, "2jdao")
+	testing.expect_value(t, testkit.text(&k), "fn main() {\n    done()\n}\n")
+
+	// Incremental selection in Visual mode (+ expands, - shrinks).
+	testkit.put(&k, "foo(bar(alpha, beta))")
+	// Put cursor on 'a' of alpha (col 8), enter visual mode, expand twice, shrink once.
+	testkit.press(&k, "08lv+")
+	// First expand: word "alpha".
+	sel1 := k.e.current.view.selection
+	testing.expect_value(t, testkit.text(&k)[sel1[0]:sel1[1]], "alpha")
+	testkit.press(&k, "+")
+	sel2 := k.e.current.view.selection
+	testing.expect(t, sel2[1] - sel2[0] > sel1[1] - sel1[0], "second + expands further")
+	testkit.press(&k, "-")
+	testing.expect_value(t, k.e.current.view.selection, sel1)
+	testkit.press(&k, "\x1b")
+
+	// Smart block indent on Enter after '{' and auto-dedent on '}'.
+	testkit.press(&k, ":set expandtab on\r:set tab-width 4\r")
+	testkit.put(&k, "if true {")
+	testkit.press(&k, "A\rbody()\r}\x1b")
+	testing.expect_value(t, testkit.text(&k), "if true {\n    body()\n}\n")
 }

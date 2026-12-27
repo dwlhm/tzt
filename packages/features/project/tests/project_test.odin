@@ -5,6 +5,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "tzt:editor"
 import "tzt:rope"
 import "tzt:testkit"
 
@@ -168,4 +169,39 @@ editable_grep_buffer_replaces_across_files_with_consent :: proc(t: ^testing.T) {
 	testing.expect(t, !k.e.consent.active)
 	testing.expect(t, strings.contains(testkit.content(dir, "src/main.odin"), "PINNACLE here"))
 	testing.expect(t, strings.contains(testkit.content(dir, "src/util.odin"), "PINNACLE there"))
+}
+
+@(test)
+interactive_fuzzy_picker_filters_navigates_and_opens :: proc(t: ^testing.T) {
+	dir, old_cwd := setup_tree(t, "pick")
+	defer chdir(old_cwd)
+	defer testkit.discard(dir)
+
+	k: testkit.Kit
+	testkit.start(&k, 16, 60)
+	defer testkit.stop(&k)
+
+	// Ctrl-p opens the fuzzy picker popup with all 4 non-ignored files.
+	testkit.press(&k, "\x10")
+	testing.expect(t, k.e.prompt.active)
+	testing.expect(t, k.e.popup.active)
+	testing.expect_value(t, len(k.e.popup.items), 4)
+
+	// Typing "smn" fuzzy-matches "src/main.odin".
+	testkit.press(&k, "smn")
+	testing.expect(t, len(k.e.popup.items) >= 1)
+	testing.expect_value(t, k.e.popup.items[0], "src/main.odin")
+
+	// Render the popup without crashing, then press Enter to open it.
+	editor.draw(&k.e)
+	testkit.press(&k, "\r")
+	testing.expect(t, !k.e.prompt.active)
+	testing.expect(t, !k.e.popup.active)
+	testing.expect_value(t, k.e.current.path, fmt.tprintf("%s/src/main.odin", dir))
+
+	// Opening picker again and pressing Escape closes cleanly without leaks.
+	testkit.press(&k, ":pick\r")
+	testing.expect(t, k.e.popup.active)
+	testkit.press(&k, "\x0e\x1b") // Ctrl-n then Escape
+	testing.expect(t, !k.e.popup.active)
 }

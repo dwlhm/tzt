@@ -411,3 +411,29 @@ while True:
 	testing.expect_value(t, testkit.content(dir, "other.odin"), "café 🚀 baz()\n")
 	testkit.send(&k, ":lsp-stop\r")
 }
+
+@(test)
+buffer_word_completion_popup_cycles_and_accepts :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 12, 50)
+	defer testkit.stop(&k)
+
+	testkit.put(&k, "alpha_one alpha_two alpha_three\nal")
+	// Move to end of line 2 ("al") and trigger Ctrl-n in Insert mode without LSP.
+	testkit.press(&k, "GA\x0e")
+	testing.expect(t, k.e.popup.active, "popup should open with multiple buffer-word matches")
+	testing.expect_value(t, len(k.e.popup.items), 3)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nalpha_one")
+	editor.draw(&k.e) // render cursor-anchored popup
+
+	// Ctrl-n cycles to second match ("alpha_three" sorted), Ctrl-p cycles back to "alpha_one".
+	testkit.press(&k, "\x0e")
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nalpha_three")
+	testkit.press(&k, "\x10")
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nalpha_one")
+
+	// Enter accepts completion and closes popup without inserting a newline.
+	testkit.press(&k, "\r\x1b")
+	testing.expect(t, !k.e.popup.active)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nalpha_one")
+}

@@ -3,12 +3,14 @@ package ex
 // The ":" command line and its own commands.
 
 import "base:runtime"
+import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "tzt:buffer"
 import "tzt:disk"
 import "tzt:editor"
+import "tzt:jobs"
 import "tzt:layout"
 import "tzt:pattern"
 import "tzt:rope"
@@ -53,12 +55,25 @@ add :: proc(e: ^editor.Editor) {
 	editor.add_command(e, "x", write_quit)
 	editor.add_command(e, "e", edit)
 	editor.add_command(e, "edit", edit)
+	read_cmd := editor.Command{run = _cmd_read}
+	editor.add_command(e, "r", read_cmd)
+	editor.add_command(e, "read", read_cmd)
+	editor.add_command(e, "shell-filter", {run = _cmd_shell_filter})
 }
 
 @(private)
 submit :: proc(e: ^editor.Editor, _: rawptr, text: string) {
 	line := strings.trim_space(text)
 	if line == "" do return
+	if strings.has_prefix(line, "!") {
+		cmd := strings.trim_space(line[1:])
+		if cmd == "" {
+			editor.fail(e, "Empty shell command")
+			return
+		}
+		_start_shell(e, cmd, .Output, nil, 0, 0, 0)
+		return
+	}
 	if number, ok := strconv.parse_int(line, 10); ok {
 		d := e.current
 		target := clamp(number - 1, 0, layout.last_line(d.text))
@@ -407,4 +422,159 @@ _eq :: proc(a, b: []u8, ignore_case: bool) -> bool {
 _lower_ascii :: proc(c: u8) -> u8 {
 	if c >= 'A' && c <= 'Z' do return c + ('a' - 'A')
 	return c
+}
+
+@(private)
+Shell_Mode :: enum {
+	Output,
+	Read,
+	Filter,
+}
+
+@(private)
+Shell_Job :: struct {
+	e:       ^editor.Editor,
+	mode:    Shell_Mode,
+	cmd:     string,
+	cwd:     string,
+	stdin:   string,
+	doc:     ^editor.Document,
+	version: u64,
+	start:   int,
+	end:     int,
+	result:  disk.Process_Result,
+}
+
+@(private)
+_cmd_read :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
+	rest := strings.trim_space(arguments)
+	if !strings.has_prefix(rest, "!") {
+		editor.fail(e, "Usage: :r !command")
+		return
+	}
+	cmd := strings.trim_space(rest[1:])
+	if cmd == "" {
+		editor.fail(e, "Empty shell command")
+		return
+	}
+	d := e.current
+	line := rope.line_of(d.text, d.view.cursor)
+	at := rope.line_start(d.text, line + 1)
+	_start_shell(e, cmd, .Read, d, d.version, at, at)
+}
+
+@(private)
+_cmd_shell_filter :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
+	s_str, _, rest1 := strings.partition(strings.trim_space(arguments), " ")
+	e_str, _, cmd := strings.partition(strings.trim_left_space(rest1), " ")
+	start, ok1 := strconv.parse_int(s_str, 10)
+	end, ok2 := strconv.parse_int(e_str, 10)
+	cmd = strings.trim_space(cmd)
+	d := e.current
+	if !ok1 || !ok2 || cmd == "" || start < 0 || end < start || end > rope.length(d.text) {
+		editor.fail(e, "Bad filter command")
+		return
+	}
+	_start_shell(e, cmd, .Filter, d, d.version, start, end)
+}
+
+@(private)
+_start_shell :: proc(e: ^editor.Editor, cmd: string, mode: Shell_Mode, doc: ^editor.Document, version: u64, start, end: int) {
+	job := new(Shell_Job)
+	job.e = e
+	job.mode = mode
+	job.cmd = strings.clone(cmd)
+	job.doc = doc
+	job.version = version
+	job.start = start
+	job.end = end
+	if e.current != nil && e.current.path != "" && !strings.contains(e.current.path, "://") && !strings.has_prefix(e.current.path, "[") {
+		job.cwd = strings.clone(filepath.dir(e.current.path))
+	}
+	if mode == .Filter && doc != nil && end > start {
+		buf := make([]u8, end - start)
+		rope.read(doc.text, start, buf)
+		job.stdin = string(buf)
+	}
+	jobs.start(&e.jobs, job, _shell_work, _shell_done)
+}
+
+@(private)
+_shell_work :: proc(data: rawptr) {
+	job := (^Shell_Job)(data)
+	job.result = disk.run_command({"/bin/sh", "-c", job.cmd}, job.cwd, job.stdin)
+}
+
+@(private)
+_shell_done :: proc(data: rawptr) {
+	job := (^Shell_Job)(data)
+	defer {
+		disk.free_process_result(&job.result)
+		delete(job.cmd)
+		delete(job.cwd)
+		delete(job.stdin)
+		free(job)
+	}
+	e := job.e
+	if !job.result.ok {
+		editor.fail(e, "Could not run: %s", job.cmd)
+		return
+	}
+	if job.mode == .Output {
+		buf: [dynamic]u8
+		defer delete(buf)
+		append(&buf, ..job.result.stdout)
+		if len(job.result.stderr) > 0 {
+			if len(buf) > 0 && buf[len(buf) - 1] != '\n' do append(&buf, '\n')
+			append(&buf, ..job.result.stderr)
+		}
+		editor.new_scratch(e, "[shell]", {dismissable = true}, nil, buf[:])
+		if job.result.exit_code != 0 {
+			editor.fail(e, "Exit %d: %s", job.result.exit_code, job.cmd)
+		} else {
+			editor.say(e, "Done: %s", job.cmd)
+		}
+		return
+	}
+	if job.result.exit_code != 0 {
+		msg := strings.trim_space(string(job.result.stderr))
+		if msg != "" {
+			editor.fail(e, "Exit %d: %s", job.result.exit_code, msg)
+		} else {
+			editor.fail(e, "Command exited %d", job.result.exit_code)
+		}
+		return
+	}
+	alive := false
+	for d in e.documents do if d == job.doc {
+		alive = true
+		break
+	}
+	if !alive || e.current != job.doc || job.doc.version != job.version {
+		editor.fail(e, "Document changed while command ran")
+		return
+	}
+	if job.mode == .Read {
+		d := job.doc
+		out := job.result.stdout
+		if job.start == rope.length(d.text) && job.start > 0 {
+			// Ensure a newline separates the last line from inserted output.
+			last_b: [1]u8
+			rope.read(d.text, job.start - 1, last_b[:])
+			if last_b[0] != '\n' {
+				prefixed := make([]u8, len(out) + 1, context.temp_allocator)
+				prefixed[0] = '\n'
+				copy(prefixed[1:], out)
+				out = prefixed
+			}
+		}
+		node := rope.from_bytes(&e.pool, out)
+		defer rope.release(&e.pool, node)
+		editor.change(e, job.start, job.start, node, job.start)
+		return
+	}
+	// .Filter
+	node := rope.from_bytes(&e.pool, job.result.stdout)
+	defer rope.release(&e.pool, node)
+	editor.change(e, job.start, job.end, node, job.start)
 }

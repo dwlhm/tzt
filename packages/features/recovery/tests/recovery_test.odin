@@ -76,3 +76,57 @@ save_modified_writes_0600_recovery_files_only_for_unsaved_docs :: proc(t: ^testi
 	testing.expect(t, seen_unnamed, "unnamed buffer recovered")
 	testing.expect(t, seen_named, "named buffer recovered")
 }
+
+@(test)
+persistent_undo_survives_reopen_and_ignores_external_change :: proc(t: ^testing.T) {
+	dir := testkit.scratch(t, "persist-undo")
+	defer testkit.discard(dir)
+
+	state_home := fmt.tprintf("%s/state", dir)
+	old_xdg := os.get_env("XDG_STATE_HOME", context.temp_allocator)
+	os.set_env("XDG_STATE_HOME", state_home)
+	defer {
+		if old_xdg != "" do os.set_env("XDG_STATE_HOME", old_xdg)
+		else do os.unset_env("XDG_STATE_HOME")
+	}
+
+	path := fmt.tprintf("%s/work.txt", dir)
+	testkit.write(t, dir, "work.txt", "one\n")
+
+	// Session 1: edit twice and save.
+	{
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.open(&k, path)
+		testkit.press(&k, "otwo\x1b")
+		testkit.press(&k, "othree\x1b")
+		testkit.press(&k, ":w\r")
+		testing.expect(t, !k.e.message.error, k.e.message.text)
+	}
+
+	// Session 2: reopen and undo both edits from Session 1.
+	{
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.open(&k, path)
+		testing.expect_value(t, testkit.text(&k), "one\ntwo\nthree\n")
+		testkit.press(&k, "u")
+		testing.expect_value(t, testkit.text(&k), "one\ntwo\n")
+		testkit.press(&k, "u")
+		testing.expect_value(t, testkit.text(&k), "one\n")
+	}
+
+	// External modification invalidates persisted undo safely.
+	testkit.write(t, dir, "work.txt", "external\n")
+	{
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.open(&k, path)
+		testing.expect_value(t, testkit.text(&k), "external\n")
+		testkit.press(&k, "u")
+		testing.expect_value(t, testkit.text(&k), "external\n")
+	}
+}

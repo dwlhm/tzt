@@ -6,6 +6,7 @@ package editor
 import "core:fmt"
 import "core:strings"
 import "tzt:buffer"
+import "tzt:glyph"
 import "tzt:jobs"
 import "tzt:keys"
 import "tzt:layout"
@@ -23,6 +24,7 @@ Editor :: struct {
 	active_pane:  ^Split_Node,
 	next_pane_id: int,
 	theme:        Theme,
+	options:      Options,
 	quit:         bool,
 	clipboard:    [dynamic]u8, // text for the system clipboard, taken by the host
 
@@ -37,6 +39,7 @@ Editor :: struct {
 	shape:     screen.Cursor_Shape,
 
 	prompt:    Prompt,
+	popup:     Popup,
 	consent:   Consent,
 	hold:      Hold,
 	message:   Message,
@@ -56,12 +59,20 @@ Document :: struct {
 	hook_version: u64,
 }
 
+Options :: struct {
+	tab_width:       int,
+	expand_tab:      bool,
+	relative_number: bool,
+	wrap:            bool,
+}
+
 View :: struct {
-	cursor:         int,
-	top:            int, // start of the first row shown
-	selection:      [2]int, // bytes shown as selected
-	wanted_column:  int, // kept while moving over shorter lines
-	column_known:   bool,
+	cursor:        int,
+	top:           int, // start of the first row shown
+	left_col:      int, // first column shown when options.wrap is false
+	selection:     [2]int, // bytes shown as selected
+	wanted_column: int, // kept while moving over shorter lines
+	column_known:  bool,
 }
 
 Command :: struct {
@@ -97,6 +108,7 @@ init :: proc(e: ^Editor) -> bool {
 	rope.pool_init(&e.pool)
 	jobs.init(&e.jobs) or_return
 	e.theme = default_theme()
+	e.options = {tab_width = glyph.TAB_STOP, wrap = true}
 	e.shape = .Block
 	_init_panes(e, _new_document(e, "", {}, nil, nil))
 	return true
@@ -114,7 +126,10 @@ destroy :: proc(e: ^Editor) {
 	delete(e.commands)
 	delete(e.hooks)
 	delete(e.clipboard)
+	if e.prompt.active do _close_prompt(e)
 	destroy_prompt(&e.prompt)
+	popup_close(e)
+	delete(e.popup.items)
 	_drop_held(e)
 	delete(e.hold.keys)
 	_close_consent(e)
@@ -238,7 +253,13 @@ flow :: proc(e: ^Editor, d: ^Document) -> layout.Flow {
 	if e.active_pane != nil && e.active_pane.pane.document == d && e.active_pane.pane.rect.cols > 0 {
 		cols = e.active_pane.pane.rect.cols
 	}
-	return {d.text, max(cols - _gutter_width_for(e, d, cols), 1), d.source.margin}
+	return {
+		text      = d.text,
+		width     = max(cols - _gutter_width_for(e, d, cols), 1),
+		margin    = d.source.margin,
+		tab_width = e.options.tab_width,
+		no_wrap   = !e.options.wrap,
+	}
 }
 
 // change edits the document in view and puts the cursor at cursor.
@@ -377,7 +398,7 @@ _new_document :: proc(e: ^Editor, path: string, source: Source, state: rawptr, t
 	d := new(Document)
 	d.path, d.source, d.source_state = strings.clone(path), source, state
 	buffer.init(&d.buffer, &e.pool, text)
-	move(d, layout.text_start({text, 1, source.margin}, 0))
+	move(d, layout.text_start({text = text, width = 1, margin = source.margin}, 0))
 	append(&e.documents, d)
 	return d
 }

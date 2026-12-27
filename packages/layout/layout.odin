@@ -16,9 +16,16 @@ Margin :: proc(line: []u8) -> int
 MARGIN_MAX :: 32
 
 Flow :: struct {
-	text:   ^rope.Node,
-	width:  int,
-	margin: Margin, // nil: none
+	text:      ^rope.Node,
+	width:     int,
+	margin:    Margin, // nil: none
+	tab_width: int,    // 0: glyph.TAB_STOP (8)
+	no_wrap:   bool,   // true: one visual row per logical line
+}
+
+@(private)
+_tab_stop :: proc(f: Flow) -> int {
+	return f.tab_width if f.tab_width > 0 else glyph.TAB_STOP
 }
 
 // last_line ignores the empty line after a final newline.
@@ -43,13 +50,15 @@ text_start :: proc(f: Flow, line: int) -> int {
 row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 	line := rope.line_of(f.text, start)
 	stop := rope.line_end(f.text, line)
+	if f.no_wrap do return stop, true
 	limit := _next_segment(f, text_start(f, line), start)
 	r := glyph.Reader{text = f.text}
 	buf: [glyph.SHAPE_BUFFER]u8
+	stop_w := _tab_stop(f)
 	at, column := start, 0
 	for at < stop && at < limit {
 		cluster := glyph.at(&r, at)
-		column += glyph.shape(cluster, column, &buf).cells
+		column += glyph.shape(cluster, column, &buf, stop_w).cells
 		if column > f.width && at > start do break
 		at += len(cluster)
 	}
@@ -60,6 +69,7 @@ row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 row_start :: proc(f: Flow, offset: int) -> int {
 	line := min(rope.line_of(f.text, offset), last_line(f.text))
 	first := text_start(f, line)
+	if f.no_wrap do return first
 	start := _segment(f, first, max(offset, first))
 	for {
 		end, last := row_end(f, start)
@@ -70,8 +80,10 @@ row_start :: proc(f: Flow, offset: int) -> int {
 
 // row_below returns the start of the row after the one that starts at start.
 row_below :: proc(f: Flow, start: int) -> (below: int, ok: bool) {
-	end, last := row_end(f, start)
-	if !last do return end, true
+	if !f.no_wrap {
+		end, last := row_end(f, start)
+		if !last do return end, true
+	}
 	line := rope.line_of(f.text, start)
 	if line >= last_line(f.text) do return start, false
 	return text_start(f, line + 1), true
@@ -80,14 +92,19 @@ row_below :: proc(f: Flow, start: int) -> (below: int, ok: bool) {
 // row_above returns the start of the row before the one that starts at start.
 row_above :: proc(f: Flow, start: int) -> (above: int, ok: bool) {
 	line := rope.line_of(f.text, start)
-	if start > text_start(f, line) do return row_start(f, glyph.prev(f.text, start)), true
+	if !f.no_wrap && start > text_start(f, line) do return row_start(f, glyph.prev(f.text, start)), true
 	if line == 0 do return start, false
+	if f.no_wrap do return text_start(f, line - 1), true
 	return row_start(f, rope.line_end(f.text, line - 1)), true
 }
 
 // rows_from returns the start of the row that is rows below (or, negative,
 // above) the one that starts at start, or the last one there is.
 rows_from :: proc(f: Flow, start, rows: int) -> int {
+	if f.no_wrap {
+		line := clamp(rope.line_of(f.text, start) + rows, 0, last_line(f.text))
+		return text_start(f, line)
+	}
 	at := start
 	for _ in 0 ..< rows do at = row_below(f, at) or_break
 	for left := -rows; left > 0; {
@@ -142,10 +159,11 @@ at_column :: proc(f: Flow, line, column: int) -> int {
 _walk :: proc(f: Flow, start, stop, column: int) -> (at, reached: int) {
 	r := glyph.Reader{text = f.text}
 	buf: [glyph.SHAPE_BUFFER]u8
+	stop_w := _tab_stop(f)
 	at = start
 	for at < stop {
 		cluster := glyph.at(&r, at)
-		cells := glyph.shape(cluster, reached, &buf).cells
+		cells := glyph.shape(cluster, reached, &buf, stop_w).cells
 		if reached + cells > column do break
 		reached += cells
 		at += len(cluster)

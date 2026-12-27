@@ -104,6 +104,35 @@ redo :: proc(b: ^Buffer) -> (at: int, ok: bool) {
 	return _step(b, &b.redo, &b.undo)
 }
 
+Undo_Entry :: struct {
+	text: ^rope.Node,
+	at:   int,
+}
+
+undo_len :: proc(b: ^Buffer) -> int {
+	return len(b.undo)
+}
+
+undo_entry :: proc(b: ^Buffer, index: int) -> Undo_Entry {
+	m := b.undo[index]
+	return {m.text, m.at}
+}
+
+// restore_undo replaces an empty undo stack with earlier snapshots (taking
+// ownership of each entry's rope node).
+restore_undo :: proc(b: ^Buffer, entries: []Undo_Entry) {
+	if len(b.undo) > 0 || len(b.redo) > 0 {
+		for e in entries do rope.release(b.pool, e.text)
+		return
+	}
+	for e in entries {
+		b.last_state += 1
+		append(&b.undo, Moment{e.text, b.last_state, e.at})
+	}
+	b.last_state += 1
+	b.state = b.last_state
+}
+
 @(private)
 _step :: proc(b: ^Buffer, from, to: ^[dynamic]Moment) -> (at: int, ok: bool) {
 	moment := pop_safe(from) or_return

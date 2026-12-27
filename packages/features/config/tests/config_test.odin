@@ -186,3 +186,69 @@ invalid_color_lines_report_error :: proc(t: ^testing.T) {
 		testing.expectf(t, k.e.message.error, "expected error for: %s", line)
 	}
 }
+
+@(test)
+set_options_from_config_and_command :: proc(t: ^testing.T) {
+	dir := with_config(
+		t,
+		"config-set-opts",
+		"set tab-width 4\nset expandtab on\nset relative-number on\nset wrap off\n",
+	)
+	defer cleanup(dir)
+
+	k: testkit.Kit
+	testkit.start(&k, 6, 20)
+	defer testkit.stop(&k)
+
+	testing.expect(t, !k.e.message.error)
+	testing.expect_value(t, k.e.options.tab_width, 4)
+	testing.expect_value(t, k.e.options.expand_tab, true)
+	testing.expect_value(t, k.e.options.relative_number, true)
+	testing.expect_value(t, k.e.options.wrap, false)
+
+	// Insert mode Tab uses 4 spaces when expandtab=on and tab-width=4.
+	testkit.press(&k, "i\t\x1b")
+	testing.expect_value(t, testkit.text(&k), "    ")
+
+	// Runtime :set changes options and rejects invalid values.
+	testkit.press(&k, ":set tab-width 2\r")
+	testing.expect(t, !k.e.message.error)
+	testing.expect_value(t, k.e.options.tab_width, 2)
+
+	testkit.press(&k, ":set tab-width 0\r")
+	testing.expect(t, k.e.message.error)
+	testing.expect_value(t, k.e.options.tab_width, 2)
+
+	testkit.press(&k, ":set tab-width 17\r")
+	testing.expect(t, k.e.message.error)
+
+	testkit.press(&k, ":set wrap on\r")
+	testing.expect(t, !k.e.message.error)
+	testing.expect_value(t, k.e.options.wrap, true)
+}
+
+@(test)
+relative_numbers_and_nowrap_horizontal_scroll :: proc(t: ^testing.T) {
+	dir := with_config(t, "config-rel-nowrap", "set relative-number on\nset wrap off\n")
+	defer cleanup(dir)
+
+	k: testkit.Kit
+	testkit.start(&k, 6, 12) // 4 rows text, 4 cols gutter, 8 cols text width
+	defer testkit.stop(&k)
+
+	testkit.press(&k, "i0123456789ABCDEF\nline2\nline3\x1b")
+	// Cursor is on line 3 (index 2). Relative gutter for line 0 should be "  2", line 2 should be "  3".
+	editor.draw(&k.e)
+	buf: [32]u8
+	testing.expect_value(t, k.e.gutter.label(&k.e, 0, 2, buf[:]), "  2")
+	testing.expect_value(t, k.e.gutter.label(&k.e, 2, 2, buf[:]), "  3")
+
+	// Move to end of long line 0: horizontal scroll must advance left_col.
+	testkit.press(&k, "gg$")
+	editor.draw(&k.e)
+	testing.expect(t, k.e.current.view.left_col > 0)
+	// Return to column 0: left_col resets to 0.
+	testkit.press(&k, "0")
+	editor.draw(&k.e)
+	testing.expect_value(t, k.e.current.view.left_col, 0)
+}

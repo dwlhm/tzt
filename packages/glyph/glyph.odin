@@ -91,12 +91,13 @@ SHAPE_BUFFER :: 16
 
 // shape gives the picture of cluster at column. Anything that would move the
 // cursor, reorder the line or stay invisible is spelled out instead.
-shape :: proc(cluster: []u8, column: int, buf: ^[SHAPE_BUFFER]u8) -> Shape {
+shape :: proc(cluster: []u8, column: int, buf: ^[SHAPE_BUFFER]u8, tab_stop := TAB_STOP) -> Shape {
 	first := cluster[0]
 	if len(cluster) == 1 {
 		if _plain(first) do return {string(cluster), 1, false}
 		if first == '\t' {
-			cells := TAB_STOP - column % TAB_STOP
+			stop := tab_stop if tab_stop > 0 && tab_stop <= SHAPE_BUFFER else TAB_STOP
+			cells := stop - column % stop
 			for &b in buf[:cells] do b = ' '
 			return {string(buf[:cells]), cells, false}
 		}

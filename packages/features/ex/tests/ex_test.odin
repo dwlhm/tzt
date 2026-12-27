@@ -358,3 +358,46 @@ substitute_many_matches_and_sparse_matches :: proc(t: ^testing.T) {
 	testing.expect_value(t, k.e.message.text, "2 substitutions on 2 lines")
 	testing.expect_value(t, testkit.text(&k), sparse_expected)
 }
+
+@(test)
+shell_output_read_and_filter :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	// :!cmd opens dismissable [shell] scratch buffer.
+	testkit.put(&k, "original\n")
+	orig := k.e.current
+	testkit.press(&k, ":!printf 'hello shell\\n'\r")
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, k.e.current.path, "[shell]")
+	testing.expect_value(t, testkit.text(&k), "hello shell\n")
+
+	// Esc dismisses [shell] back to original document.
+	testkit.press(&k, "\x1b")
+	testing.expect_value(t, k.e.current, orig)
+
+	// :r !cmd inserts stdout below the current line as one undo step.
+	testkit.press(&k, ":r !printf 'added\\n'\r")
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, testkit.text(&k), "original\nadded\n")
+	testkit.press(&k, "u")
+	testing.expect_value(t, testkit.text(&k), "original\n")
+
+	// !ip pipes paragraph through sort; u undoes it atomically.
+	testkit.put(&k, "cherry\napple\nbanana\n")
+	testkit.press(&k, "!ipsort\r")
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, testkit.text(&k), "apple\nbanana\ncherry\n")
+	testkit.press(&k, "u")
+	testing.expect_value(t, testkit.text(&k), "cherry\napple\nbanana\n")
+
+	// Visual ! filters selected lines; failing command leaves buffer untouched.
+	testkit.press(&k, "Vj!tr a-z A-Z\r")
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, testkit.text(&k), "CHERRY\nAPPLE\nbanana\n")
+
+	testkit.press(&k, "!!false\r")
+	testing.expect(t, k.e.message.error)
+	testing.expect_value(t, testkit.text(&k), "CHERRY\nAPPLE\nbanana\n")
+}

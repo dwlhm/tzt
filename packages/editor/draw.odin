@@ -10,7 +10,7 @@ import "tzt:screen"
 // Gutter is the column left of the text. nil procedures: there is none.
 Gutter :: struct {
 	width: proc(text: ^rope.Node) -> int,
-	label: proc(line, cursor_line: int, buf: []u8) -> string,
+	label: proc(e: ^Editor, line, cursor_line: int, buf: []u8) -> string,
 }
 
 // Rows below the text: the status and the message or prompt.
@@ -36,10 +36,11 @@ draw :: proc(e: ^Editor) -> []u8 {
 	s.cursor.shape = e.shape
 	if e.consent.active {
 		rect := Rect{0, 0, max(s.rows - FOOTER, 1), s.columns}
-		_draw_text(e, {e.consent.plan, s.columns, nil}, &e.consent.view, rect, 0, true, nil)
+		_draw_text(e, {text = e.consent.plan, width = s.columns}, &e.consent.view, rect, 0, true, nil)
 	} else {
 		_sync_active_to_pane(e)
 		_draw_split_node(e, e.root_pane)
+		if e.popup.active do _draw_popup(e)
 	}
 	_draw_footer(e)
 	return screen.present(s)
@@ -88,7 +89,13 @@ _draw_split_node :: proc(e: ^Editor, node: ^Split_Node) {
 		is_active := node == e.active_pane
 		view := &d.view if is_active else &node.pane.view
 		left := _gutter_width_for(e, d, rect.cols)
-		f := layout.Flow{d.text, max(rect.cols - left, 1), d.source.margin}
+		f := layout.Flow {
+			text      = d.text,
+			width     = max(rect.cols - left, 1),
+			margin    = d.source.margin,
+			tab_width = e.options.tab_width,
+			no_wrap   = !e.options.wrap,
+		}
 		_draw_text(e, f, view, rect, left, is_active, d)
 		if is_active do node.pane.view = d.view
 		return
@@ -113,7 +120,18 @@ _draw_split_node :: proc(e: ^Editor, node: ^Split_Node) {
 // centres it after a jump.
 @(private)
 _reveal :: proc(f: layout.Flow, view: ^View, height: int) {
-	row := layout.row_start(f, min(view.cursor, rope.length(f.text)))
+	cursor := min(view.cursor, rope.length(f.text))
+	if f.no_wrap {
+		cur_col := layout.column(f, cursor)
+		if cur_col < view.left_col {
+			view.left_col = cur_col
+		} else if cur_col >= view.left_col + f.width {
+			view.left_col = cur_col - f.width + 1
+		}
+	} else {
+		view.left_col = 0
+	}
+	row := layout.row_start(f, cursor)
 	view.top = layout.row_start(f, min(view.top, rope.length(f.text)))
 	at := view.top
 	// A visual row never spans more than one layout segment plus line margin.
@@ -161,6 +179,8 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 
 	text_col := rect.col + left
 	max_col := rect.col + rect.cols
+	left_col := view.left_col if f.no_wrap else 0
+	tab_stop := f.tab_width if f.tab_width > 0 else glyph.TAB_STOP
 	start := view.top
 	line := rope.line_of(f.text, start)
 	last_ln := layout.last_line(f.text)
@@ -169,14 +189,14 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		screen_row := rect.row + row_idx
 		if left > 0 && start == line_text_start {
 			buf: [32]u8
-			_draw_line(e, screen_row, rect.col, e.gutter.label(line, cursor_line, buf[:]), e.theme.gutter, text_col)
+			_draw_line(e, screen_row, rect.col, e.gutter.label(e, line, cursor_line, buf[:]), e.theme.gutter, text_col)
 		}
 		end, last := layout.row_end(f, start)
-		column := _draw_row(e, &r, view, screen_row, text_col, max_col, start, end, active_layers[:active_count])
+		column := _draw_row(e, &r, view, screen_row, text_col, max_col, start, end, left_col, tab_stop, active_layers[:active_count])
 		if is_active && view.cursor >= start && (view.cursor < end || last && view.cursor <= end) {
-			at := layout.row_column(f, start, view.cursor)
+			at := layout.column(f, view.cursor) if f.no_wrap else layout.row_column(f, start, view.cursor)
 			e.display.cursor.row = screen_row
-			e.display.cursor.column = min(text_col + at, max_col - 1)
+			e.display.cursor.column = min(text_col + max(at - left_col, 0), max_col - 1)
 		}
 		if last && end >= view.selection[0] && end < view.selection[1] && text_col + column < max_col {
 			screen.put(&e.display, screen_row, text_col + column, " ", 1, e.theme.selection)
@@ -229,9 +249,9 @@ _draw_row :: proc(
 	e: ^Editor,
 	r: ^glyph.Reader,
 	view: ^View,
-	screen_row, text_col, max_col, start, end: int,
+	screen_row, text_col, max_col, start, end, left_col, tab_stop: int,
 	layers: []^Span_Layer,
-) -> (column: int) {
+) -> (visible_col: int) {
 	indices: [MAX_SPAN_LAYERS]int = ---
 	if len(layers) > 0 {
 		for layer, li in layers {
@@ -248,21 +268,81 @@ _draw_row :: proc(
 			indices[li] = lo
 		}
 	}
+	visible_width := max(max_col - text_col, 0)
+	col := 0
+	buf: [glyph.SHAPE_BUFFER]u8
 	for at := start; at < end; {
+		if col >= left_col + visible_width do break
 		cluster := glyph.at(r, at)
-		style: screen.Style
-		for layer, li in layers {
-			spans := layer.spans[:]
-			idx := indices[li]
-			for idx < len(spans) && spans[idx].end <= at do idx += 1
-			indices[li] = idx
-			if idx < len(spans) && spans[idx].start <= at do _merge_style(&style, spans[idx].style)
+		shape := glyph.shape(cluster, col, &buf, tab_stop)
+		if col + shape.cells > left_col {
+			style: screen.Style
+			for layer, li in layers {
+				spans := layer.spans[:]
+				idx := indices[li]
+				for idx < len(spans) && spans[idx].end <= at do idx += 1
+				indices[li] = idx
+				if idx < len(spans) && spans[idx].start <= at do _merge_style(&style, spans[idx].style)
+			}
+			if at >= view.selection[0] && at < view.selection[1] do _merge_style(&style, e.theme.selection)
+			if shape.escaped do style.attrs += {.Dim}
+			vis := col - left_col
+			if vis >= 0 && text_col + vis + shape.cells <= max_col {
+				_put_shape(e, screen_row, text_col + vis, shape, style)
+			} else if vis < 0 && len(shape.text) == shape.cells {
+				skip := -vis
+				for i in skip ..< shape.cells {
+					if text_col + (i - skip) >= max_col do break
+					screen.put(&e.display, screen_row, text_col + (i - skip), shape.text[i:i + 1], 1, style)
+				}
+			}
+			visible_col = min(col + shape.cells - left_col, visible_width)
 		}
-		if at >= view.selection[0] && at < view.selection[1] do _merge_style(&style, e.theme.selection)
-		column += _draw_cluster(e, screen_row, text_col, column, max_col, cluster, style)
+		col += shape.cells
 		at += len(cluster)
 	}
 	return
+}
+
+@(private)
+_draw_popup :: proc(e: ^Editor) {
+	p := &e.popup
+	if !p.active || len(p.items) == 0 do return
+	s := &e.display
+	avail_rows := max(s.rows - FOOTER, 1)
+	visible := min(len(p.items), min(p.max_rows, avail_rows))
+	if visible <= 0 do return
+
+	top_item := 0
+	if p.selected >= visible do top_item = p.selected - visible + 1
+	if top_item + visible > len(p.items) do top_item = max(len(p.items) - visible, 0)
+
+	start_row, start_col, width := 0, 0, s.columns
+	if p.anchor == .Bottom {
+		start_row = avail_rows - visible
+	} else {
+		max_len := 16
+		for i in top_item ..< top_item + visible {
+			max_len = max(max_len, len(p.items[i]) + 2)
+		}
+		width = min(max_len, min(48, s.columns))
+		below := s.cursor.row + 1
+		if below + visible <= avail_rows {
+			start_row = below
+		} else {
+			start_row = max(s.cursor.row - visible, 0)
+		}
+		start_col = clamp(s.cursor.column, 0, max(s.columns - width, 0))
+	}
+
+	end_col := min(start_col + width, s.columns)
+	for i in 0 ..< visible {
+		idx := top_item + i
+		row := start_row + i
+		style := e.theme.selection if idx == p.selected else e.theme.status
+		for c in start_col ..< end_col do screen.put(s, row, c, " ", 1, style)
+		_draw_line(e, row, start_col + 1, p.items[idx], style, end_col)
+	}
 }
 
 @(private)
@@ -281,6 +361,15 @@ _draw_footer :: proc(e: ^Editor) {
 	_draw_line(e, last, 0, e.message.text, e.theme.error if e.message.error else {}, s.columns)
 }
 
+@(private)
+_put_shape :: proc(e: ^Editor, row, col: int, shape: glyph.Shape, style: screen.Style) {
+	if len(shape.text) == shape.cells {
+		for i in 0 ..< shape.cells do screen.put(&e.display, row, col + i, shape.text[i:i + 1], 1, style)
+	} else {
+		screen.put(&e.display, row, col, shape.text, shape.cells, style)
+	}
+}
+
 // _draw_cluster draws one cluster at column, counted from left, and returns
 // its width.
 @(private)
@@ -290,11 +379,7 @@ _draw_cluster :: proc(e: ^Editor, row, left, column, max_col: int, cluster: []u8
 	shape := glyph.shape(cluster, column, &buf)
 	if shape.escaped do style.attrs += {.Dim}
 	if left + column + shape.cells > max_col do return shape.cells
-	if len(shape.text) == shape.cells {
-		for i in 0 ..< shape.cells do screen.put(&e.display, row, left + column + i, shape.text[i:i + 1], 1, style)
-	} else {
-		screen.put(&e.display, row, left + column, shape.text, shape.cells, style)
-	}
+	_put_shape(e, row, left + column, shape, style)
 	return shape.cells
 }
 

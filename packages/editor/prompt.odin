@@ -13,15 +13,68 @@ Prompt_History :: struct {
 }
 
 Prompt :: struct {
+	active:    bool,
+	label:     string,
+	text:      [dynamic]u8,
+	submit:    proc(e: ^Editor, data: rawptr, text: string),
+	complete:  proc(e: ^Editor, data: rawptr, text: string) -> string, // for Tab; nil: Tab does nothing
+	on_change: proc(e: ^Editor, data: rawptr, text: string),
+	on_nav:    proc(e: ^Editor, data: rawptr, delta: int) -> bool,
+	on_close:  proc(e: ^Editor, data: rawptr),
+	data:      rawptr,
+	history:   map[string]Prompt_History,
+	browsing:  int, // index into current label history, or len(entries) for draft
+	draft:     [dynamic]u8,
+}
+
+Popup_Anchor :: enum {
+	Bottom, // full-width list right above the status bar
+	Cursor, // floating box anchored to the active cursor
+}
+
+Popup :: struct {
 	active:   bool,
-	label:    string,
-	text:     [dynamic]u8,
-	submit:   proc(e: ^Editor, data: rawptr, text: string),
-	complete: proc(e: ^Editor, data: rawptr, text: string) -> string, // for Tab; nil: Tab does nothing
-	data:     rawptr,
-	history:  map[string]Prompt_History,
-	browsing: int, // index into current label history, or len(entries) for draft
-	draft:    [dynamic]u8,
+	anchor:   Popup_Anchor,
+	items:    [dynamic]string,
+	selected: int,
+	max_rows: int,
+}
+
+popup_show :: proc(e: ^Editor, anchor: Popup_Anchor, items: []string, selected := 0, max_rows := 10) {
+	p := &e.popup
+	for item in p.items do delete(item)
+	clear(&p.items)
+	if len(items) == 0 {
+		p.active = false
+		p.selected = 0
+		return
+	}
+	for item in items do append(&p.items, strings.clone(item))
+	p.active = true
+	p.anchor = anchor
+	p.selected = clamp(selected, 0, len(p.items) - 1)
+	p.max_rows = max(max_rows, 1)
+}
+
+popup_move :: proc(e: ^Editor, delta: int) {
+	p := &e.popup
+	if !p.active || len(p.items) == 0 do return
+	n := len(p.items)
+	p.selected = ((p.selected + delta) % n + n) % n
+}
+
+popup_selected :: proc(e: ^Editor) -> (item: string, ok: bool) {
+	p := &e.popup
+	if !p.active || p.selected < 0 || p.selected >= len(p.items) do return "", false
+	return p.items[p.selected], true
+}
+
+popup_close :: proc(e: ^Editor) {
+	p := &e.popup
+	for item in p.items do delete(item)
+	clear(&p.items)
+	p.active = false
+	p.selected = 0
 }
 
 // ask opens the prompt. complete returns the longer text for Tab, valid until
@@ -32,11 +85,18 @@ ask :: proc(
 	data: rawptr,
 	submit: proc(e: ^Editor, data: rawptr, text: string),
 	complete: proc(e: ^Editor, data: rawptr, text: string) -> string = nil,
+	on_change: proc(e: ^Editor, data: rawptr, text: string) = nil,
+	on_nav: proc(e: ^Editor, data: rawptr, delta: int) -> bool = nil,
+	on_close: proc(e: ^Editor, data: rawptr) = nil,
 ) {
+	if e.prompt.active && e.prompt.on_close != nil {
+		e.prompt.on_close(e, e.prompt.data)
+	}
 	clear(&e.prompt.text)
 	clear(&e.prompt.draft)
 	e.prompt.active, e.prompt.label = true, label
 	e.prompt.data, e.prompt.submit, e.prompt.complete = data, submit, complete
+	e.prompt.on_change, e.prompt.on_nav, e.prompt.on_close = on_change, on_nav, on_close
 	e.prompt.browsing = _history_len(&e.prompt, label)
 }
 
@@ -115,42 +175,78 @@ destroy_prompt :: proc(p: ^Prompt) {
 }
 
 @(private)
+_close_prompt :: proc(e: ^Editor) {
+	p := &e.prompt
+	cb, data := p.on_close, p.data
+	p.active = false
+	p.on_change, p.on_nav, p.on_close = nil, nil, nil
+	if cb != nil do cb(e, data)
+}
+
+@(private)
 _press_prompt :: proc(e: ^Editor, key: keys.Key) {
 	p := &e.prompt
+	changed := false
 	#partial switch key.name {
 	case .Escape:
-		p.active = false
+		_close_prompt(e)
+		return
 	case .Up:
+		if p.on_nav != nil && p.on_nav(e, p.data, -1) do return
 		_history_up(e)
+		changed = true
 	case .Down:
+		if p.on_nav != nil && p.on_nav(e, p.data, 1) do return
 		_history_down(e)
+		changed = true
 	case .Tab:
 		if p.complete == nil do return
-		if text := p.complete(e, p.data, string(p.text[:])); text != "" do _set_prompt_text(p, text)
+		if text := p.complete(e, p.data, string(p.text[:])); text != "" {
+			_set_prompt_text(p, text)
+			changed = true
+		}
 	case .Enter:
 		label, text := p.label, strings.clone(string(p.text[:]), context.temp_allocator)
+		submit_fn, close_fn, data := p.submit, p.on_close, p.data
 		p.active = false
+		p.on_change, p.on_nav, p.on_close = nil, nil, nil
 		_record_prompt(e, label, text)
-		p.submit(e, p.data, text)
+		submit_fn(e, data, text)
+		if close_fn != nil do close_fn(e, data)
+		return
 	case .Backspace:
 		if len(p.text) == 0 {
-			p.active = false
+			_close_prompt(e)
 			return
 		}
 		_, size := utf8.decode_last_rune(p.text[:])
 		remove_range(&p.text, len(p.text) - size, len(p.text))
+		changed = true
 	case .Paste:
-		for c in transmute([]u8)key.text do if c >= ' ' && c != 0x7f do append(&p.text, c)
+		for c in transmute([]u8)key.text do if c >= ' ' && c != 0x7f {
+			append(&p.text, c)
+			changed = true
+		}
 	case .Char:
 		switch {
 		case key.mods == {.Ctrl} && key.char == 'c':
-			p.active = false
+			_close_prompt(e)
+			return
+		case key.mods == {.Ctrl} && key.char == 'n':
+			if p.on_nav != nil && p.on_nav(e, p.data, 1) do return
+		case key.mods == {.Ctrl} && key.char == 'p':
+			if p.on_nav != nil && p.on_nav(e, p.data, -1) do return
 		case key.mods == {.Ctrl} && key.char == 'u':
 			clear(&p.text)
+			changed = true
 		case key.mods == {}:
 			bytes, size := utf8.encode_rune(key.char)
 			append(&p.text, ..bytes[:size])
+			changed = true
 		}
+	}
+	if changed && p.active && p.on_change != nil {
+		p.on_change(e, p.data, string(p.text[:]))
 	}
 }
 
@@ -189,7 +285,7 @@ _close_consent :: proc(e: ^Editor) {
 @(private)
 _press_consent :: proc(e: ^Editor, key: keys.Key) {
 	c := &e.consent
-	f := layout.Flow{c.plan, max(e.display.columns, 1), nil}
+	f := layout.Flow{text = c.plan, width = max(e.display.columns, 1)}
 	switch {
 	case key.char == 'j' || key.name == .Down:
 		if below, ok := layout.row_below(f, layout.row_start(f, c.view.cursor)); ok do c.view.cursor = below

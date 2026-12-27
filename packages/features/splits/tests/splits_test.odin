@@ -165,3 +165,40 @@ closing_shared_document_updates_all_panes_safely :: proc(t: ^testing.T) {
 	testing.expect_value(t, k.e.current, da)
 	editor.draw(&k.e)
 }
+
+@(test)
+resize_and_equalize_panes :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 22, 41) // 20 text rows, 41 cols
+	defer testkit.stop(&k)
+
+	// Vertical split: left=20, sep=1, right=20 (active is right).
+	testkit.press(&k, "\x17v")
+	initial_w := k.e.active_pane.pane.rect.cols
+	testing.expect_value(t, initial_w, 20)
+
+	// Grow active right pane by default step (4 cols).
+	testkit.press(&k, "\x17>")
+	wider_w := k.e.active_pane.pane.rect.cols
+	testing.expect(t, wider_w > initial_w, "Ctrl-w > widens active pane")
+
+	// Shrink with explicit count (6 cols).
+	testkit.press(&k, "6\x17<")
+	narrower_w := k.e.active_pane.pane.rect.cols
+	testing.expect(t, narrower_w < wider_w, "count Ctrl-w < narrows active pane")
+
+	// Horizontal split inside right pane: top=10, sep=1, bottom=9 (active is bottom).
+	testkit.press(&k, "\x17s")
+	initial_h := k.e.active_pane.pane.rect.rows
+	testkit.press(&k, "\x17+")
+	taller_h := k.e.active_pane.pane.rect.rows
+	testing.expect(t, taller_h > initial_h, "Ctrl-w + makes active pane taller")
+
+	testkit.press(&k, "\x17-")
+	testing.expect(t, k.e.active_pane.pane.rect.rows < taller_h, "Ctrl-w - makes active pane shorter")
+
+	// Equalize resets all splits to 0.5.
+	testkit.press(&k, "\x17=")
+	testing.expect_value(t, k.e.active_pane.pane.rect.cols, 20)
+	testing.expect_value(t, k.e.active_pane.pane.rect.rows, initial_h)
+}

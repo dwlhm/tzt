@@ -30,6 +30,7 @@ Pending_Kind :: enum {
 	Code_Action,
 	Completion,
 	Rename,
+	Semantic_Tokens,
 }
 
 @(private)
@@ -155,6 +156,9 @@ Write_Job :: struct {
 	item:    Pending_Write,
 }
 
+@(private)
+SEMANTIC_LAYER :: "lsp-semantic"
+
 Client :: struct {
 	e:              ^editor.Editor,
 	starting:       bool,
@@ -176,6 +180,7 @@ Client :: struct {
 	diagnostics:    map[string][dynamic]Diagnostic,
 	write_queue:    [dynamic]Pending_Write,
 	completion:     Completion_Cache,
+	semantic_types: [dynamic]string,
 	root:           string,
 }
 
@@ -195,6 +200,7 @@ add :: proc(e: ^editor.Editor) -> ^Client {
 	bind(e, c, "lsp-fmt", _cmd_format)
 	bind(e, c, "lsp-fix", _cmd_code_action)
 	bind(e, c, "lsp-complete", _cmd_complete)
+	bind(e, c, "lsp-complete-prev", _cmd_complete_prev)
 	bind(e, c, "lsp-rename", _cmd_rename)
 	bind(e, c, "lsp-config", _cmd_config)
 	bind(e, c, "lsp-auto", _cmd_auto)
@@ -224,6 +230,8 @@ remove :: proc(c: ^Client) {
 	delete(c.opened)
 	_clear_completion(c)
 	delete(c.completion.items)
+	for st in c.semantic_types do delete(st)
+	delete(c.semantic_types)
 	_clear_write_queue(c)
 	delete(c.write_queue)
 	delete(c.root)
@@ -366,7 +374,12 @@ stop :: proc(c: ^Client) {
 	for k in c.opened do delete(k)
 	clear(&c.opened)
 	_clear_completion(c)
-	for d in c.e.documents do _clear_doc_diagnostics(d)
+	for st in c.semantic_types do delete(st)
+	clear(&c.semantic_types)
+	for d in c.e.documents {
+		_clear_doc_diagnostics(d)
+		editor.clear_spans(d, SEMANTIC_LAYER)
+	}
 	_clear_diagnostics(c)
 }
 
@@ -472,20 +485,36 @@ _cmd_code_action :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) {
 
 @(private)
 _cmd_complete :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) {
-	c := (^Client)(data)
-	if !_ready_doc(c) do return
+	_complete_step((^Client)(data), 1)
+}
+
+@(private)
+_cmd_complete_prev :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) {
+	_complete_step((^Client)(data), -1)
+}
+
+@(private)
+_complete_step :: proc(c: ^Client, delta: int) {
 	d := c.e.current
+	if d == nil do return
 	if c.completion.doc == d && c.completion.version == d.version &&
 	   d.view.cursor == c.completion.end && len(c.completion.items) > 1 {
-		c.completion.index = (c.completion.index + 1) % len(c.completion.items)
+		n := len(c.completion.items)
+		c.completion.index = ((c.completion.index + delta) % n + n) % n
 		item := c.completion.items[c.completion.index]
+		c.completion.version = d.version + 1
 		editor.insert(c.e, c.completion.start, c.completion.end, item)
 		c.completion.end = c.completion.start + len(item)
 		c.completion.version = d.version
-		editor.say(c.e, "Completion %d/%d: %s", c.completion.index + 1, len(c.completion.items), item)
+		editor.popup_show(c.e, .Cursor, c.completion.items[:], c.completion.index, 8)
+		editor.say(c.e, "Completion %d/%d: %s", c.completion.index + 1, n, item)
 		return
 	}
-	_request_at_cursor(c, "textDocument/completion", .Completion)
+	if c.running && c.initialized && d.path != "" {
+		_request_at_cursor(c, "textDocument/completion", .Completion)
+		return
+	}
+	_complete_from_buffer(c, d)
 }
 
 @(private)
@@ -606,15 +635,18 @@ _on_open :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	if !_doc_ready(c, d) do return
 	_ensure_open(c, d)
 	_apply_doc_diagnostics(c, d)
+	_request_semantic_tokens(c, d)
 }
 
 @(private)
 _on_change :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	c := (^Client)(data)
+	if c.completion.doc == d && d.version != c.completion.version do _clear_completion(c)
 	if !_doc_ready(c, d) || rope.length(d.text) > MAX_SYNC_BYTES do return
 	ver, exists := c.opened[d.path]
 	if !exists {
 		_ensure_open(c, d)
+		_request_semantic_tokens(c, d)
 		return
 	}
 	ver += 1
@@ -625,6 +657,7 @@ _on_change :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 			rope.release(&c.e.pool, pw.text)
 			pw.text = rope.retain(d.text)
 			pw.version = ver
+			_request_semantic_tokens(c, d)
 			return
 		}
 	}
@@ -635,6 +668,7 @@ _on_change :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 		version = ver,
 		text    = rope.retain(d.text),
 	})
+	_request_semantic_tokens(c, d)
 }
 
 @(private)
@@ -678,7 +712,7 @@ _ensure_open :: proc(c: ^Client, d: ^editor.Document) {
 _send_initialize :: proc(c: ^Client) {
 	uri := _path_to_uri(c.root, context.temp_allocator)
 	params := fmt.tprintf(
-		`{{"processId":null,"rootUri":"%s","capabilities":{{"textDocument":{{"synchronization":{{"didSave":true}},"publishDiagnostics":{{}},"formatting":{{}},"codeAction":{{}},"completion":{{}},"rename":{{}}}}}}}}`,
+		`{{"processId":null,"rootUri":"%s","capabilities":{{"textDocument":{{"synchronization":{{"didSave":true}},"publishDiagnostics":{{}},"formatting":{{}},"codeAction":{{}},"completion":{{}},"rename":{{}},"semanticTokens":{{"requests":{{"full":true}},"tokenTypes":["keyword","type","function","method","string","number","comment","struct","enum","interface","class","typeParameter","namespace","macro"],"tokenModifiers":[],"formats":["relative"]}}}}}}}}`,
 		_escape_json(uri, context.temp_allocator),
 	)
 	_send_request(c, "initialize", params, Pending_Req{kind = .Initialize})
@@ -959,8 +993,12 @@ _handle_response :: proc(c: ^Client, req: Pending_Req, obj: json.Object) {
 	switch req.kind {
 	case .Initialize:
 		c.initialized = true
+		_parse_semantic_legend(c, result, has_res)
 		_send_notification(c, "initialized", "{}")
-		for d in c.e.documents do _ensure_open(c, d)
+		for d in c.e.documents {
+			_ensure_open(c, d)
+			_request_semantic_tokens(c, d)
+		}
 	case .Definition:
 		if !has_res {
 			editor.say(c.e, "No definition found")
@@ -995,6 +1033,8 @@ _handle_response :: proc(c: ^Client, req: Pending_Req, obj: json.Object) {
 		_handle_completion(c, req, result, has_res)
 	case .Rename:
 		_handle_rename(c, req, result, has_res)
+	case .Semantic_Tokens:
+		_handle_semantic_tokens(c, req, result, has_res)
 	}
 }
 
@@ -1005,8 +1045,13 @@ _doc_alive :: proc(e: ^editor.Editor, d: ^editor.Document) -> bool {
 }
 
 @(private)
+_req_fresh :: proc(c: ^Client, req: Pending_Req, has_res: bool) -> bool {
+	return has_res && _doc_alive(c.e, req.doc) && req.doc.version == req.version
+}
+
+@(private)
 _handle_format :: proc(c: ^Client, req: Pending_Req, result: json.Value, has_res: bool) {
-	if !has_res || !_doc_alive(c.e, req.doc) || req.doc.version != req.version do return
+	if !_req_fresh(c, req, has_res) do return
 	arr, ok := result.(json.Array)
 	if !ok || len(arr) == 0 {
 		if !req.then_save do editor.say(c.e, "Already formatted")
@@ -1112,7 +1157,7 @@ _handle_completion :: proc(c: ^Client, req: Pending_Req, result: json.Value, has
 		return
 	}
 	if len(arr) == 0 {
-		editor.say(c.e, "No completions")
+		_complete_from_buffer(c, req.doc)
 		return
 	}
 	_clear_completion(c)
@@ -1128,32 +1173,91 @@ _handle_completion :: proc(c: ^Client, req: Pending_Req, result: json.Value, has
 		if text != "" do append(&c.completion.items, strings.clone(text))
 	}
 	if len(c.completion.items) == 0 {
-		editor.say(c.e, "No completions")
+		_complete_from_buffer(c, req.doc)
 		return
 	}
-	// Replace current identifier prefix before cursor.
 	d := req.doc
-	line_start := rope.line_start(d.text, rope.line_of(d.text, req.cursor))
-	word_start := req.cursor
-	buf := make([]u8, req.cursor - line_start, context.temp_allocator)
-	if len(buf) > 0 {
-		rope.read(d.text, line_start, buf)
-		i := len(buf)
-		for i > 0 && _is_word_byte(buf[i - 1]) do i -= 1
-		word_start = line_start + i
-	}
+	word_start := _word_start_before(d, req.cursor)
+	_apply_completion(c, d, word_start, req.cursor)
+}
+
+@(private)
+_word_start_before :: proc(d: ^editor.Document, cursor: int) -> int {
+	line_start := rope.line_start(d.text, rope.line_of(d.text, cursor))
+	if cursor <= line_start do return cursor
+	buf := make([]u8, cursor - line_start, context.temp_allocator)
+	rope.read(d.text, line_start, buf)
+	i := len(buf)
+	for i > 0 && _is_word_byte(buf[i - 1]) do i -= 1
+	return line_start + i
+}
+
+@(private)
+_apply_completion :: proc(c: ^Client, d: ^editor.Document, word_start, cursor: int) {
 	first := c.completion.items[0]
-	editor.insert(c.e, word_start, req.cursor, first)
 	c.completion.doc = d
+	c.completion.version = d.version + 1
+	editor.insert(c.e, word_start, cursor, first)
 	c.completion.version = d.version
 	c.completion.start = word_start
 	c.completion.end = word_start + len(first)
 	c.completion.index = 0
 	if len(c.completion.items) > 1 {
-		editor.say(c.e, "Completion 1/%d: %s (Ctrl-n next)", len(c.completion.items), first)
+		editor.popup_show(c.e, .Cursor, c.completion.items[:], 0, 8)
+		editor.say(c.e, "Completion 1/%d: %s (Ctrl-n/p)", len(c.completion.items), first)
 	} else {
+		editor.popup_close(c.e)
 		editor.say(c.e, "Completed: %s", first)
 	}
+}
+
+@(private)
+_complete_from_buffer :: proc(c: ^Client, d: ^editor.Document) {
+	cursor := d.view.cursor
+	word_start := _word_start_before(d, cursor)
+	prefix_len := cursor - word_start
+	if prefix_len == 0 {
+		editor.say(c.e, "No completions")
+		return
+	}
+	pbuf := make([]u8, prefix_len, context.temp_allocator)
+	prefix := string(rope.read(d.text, word_start, pbuf))
+
+	WINDOW :: 32 * 1024
+	total := rope.length(d.text)
+	lo := max(cursor - WINDOW, 0)
+	hi := min(cursor + WINDOW, total)
+	wbuf := make([]u8, hi - lo, context.temp_allocator)
+	rope.read(d.text, lo, wbuf)
+
+	seen := make(map[string]struct{}, 64, context.temp_allocator)
+	found := make([dynamic]string, context.temp_allocator)
+	i := 0
+	for i < len(wbuf) {
+		if !_is_word_byte(wbuf[i]) {
+			i += 1
+			continue
+		}
+		j := i + 1
+		for j < len(wbuf) && _is_word_byte(wbuf[j]) do j += 1
+		word := string(wbuf[i:j])
+		if len(word) > prefix_len && strings.has_prefix(word, prefix) && !(lo + i == word_start && lo + j == cursor) {
+			if word not_in seen {
+				seen[word] = {}
+				append(&found, word)
+				if len(found) >= 64 do break
+			}
+		}
+		i = j
+	}
+	if len(found) == 0 {
+		editor.say(c.e, "No completions")
+		return
+	}
+	slice.sort(found[:])
+	_clear_completion(c)
+	for w in found do append(&c.completion.items, strings.clone(w))
+	_apply_completion(c, d, word_start, cursor)
 }
 
 @(private)
@@ -1161,6 +1265,91 @@ _clear_completion :: proc(c: ^Client) {
 	for s in c.completion.items do delete(s)
 	clear(&c.completion.items)
 	c.completion.doc = nil
+	if c.e != nil do editor.popup_close(c.e)
+}
+
+@(private)
+_parse_semantic_legend :: proc(c: ^Client, result: json.Value, has_res: bool) {
+	for st in c.semantic_types do delete(st)
+	clear(&c.semantic_types)
+	if !has_res do return
+	res_obj, ok0 := result.(json.Object)
+	if !ok0 do return
+	caps, ok1 := res_obj["capabilities"].(json.Object)
+	if !ok1 do return
+	prov, ok2 := caps["semanticTokensProvider"].(json.Object)
+	if !ok2 do return
+	legend, ok3 := prov["legend"].(json.Object)
+	if !ok3 do return
+	types, ok4 := legend["tokenTypes"].(json.Array)
+	if !ok4 do return
+	for t in types {
+		if s, ok := t.(json.String); ok {
+			append(&c.semantic_types, strings.clone(s))
+		} else {
+			append(&c.semantic_types, strings.clone(""))
+		}
+	}
+}
+
+@(private)
+_request_semantic_tokens :: proc(c: ^Client, d: ^editor.Document) {
+	if len(c.semantic_types) == 0 || !_doc_ready(c, d) || rope.length(d.text) > MAX_SYNC_BYTES do return
+	if d.path not_in c.opened do return
+	uri := _path_to_uri(d.path, context.temp_allocator)
+	params := fmt.tprintf(`{{"textDocument":{{"uri":"%s"}}}}`, _escape_json(uri, context.temp_allocator))
+	_send_doc_req(c, d, "textDocument/semanticTokens/full", params, .Semantic_Tokens)
+}
+
+@(private)
+_semantic_style :: proc(theme: editor.Theme, kind: string) -> (editor.Style, bool) {
+	switch kind {
+	case "keyword", "modifier":
+		return theme.keyword, true
+	case "type", "struct", "enum", "interface", "class", "typeParameter", "namespace":
+		return theme.type_name, true
+	case "function", "method", "macro":
+		return theme.function, true
+	case "string":
+		return theme.string_lit, true
+	case "number":
+		return theme.number, true
+	case "comment":
+		return theme.comment, true
+	}
+	return {}, false
+}
+
+@(private)
+_handle_semantic_tokens :: proc(c: ^Client, req: Pending_Req, result: json.Value, has_res: bool) {
+	if !_req_fresh(c, req, has_res) do return
+	obj, ok_o := result.(json.Object)
+	if !ok_o do return
+	arr, ok_a := obj["data"].(json.Array)
+	if !ok_a || len(arr) < 5 do return
+	_decode_semantic_spans(c, req.doc, arr)
+}
+
+@(private)
+_decode_semantic_spans :: proc(c: ^Client, d: ^editor.Document, arr: json.Array) {
+	spans := make([dynamic]editor.Span, context.temp_allocator)
+	line, col, last_end := 0, 0, 0
+	last_ln := layout.last_line(d.text)
+	for i := 0; i + 4 < len(arr); i += 5 {
+		d_line, d_start, tok_len, tok_type := _json_int(arr[i]), _json_int(arr[i + 1]), _json_int(arr[i + 2]), _json_int(arr[i + 3])
+		if d_line < 0 || d_start < 0 || tok_len <= 0 do continue
+		line += d_line
+		col = d_start if d_line > 0 else col + d_start
+		if line > last_ln || tok_type < 0 || tok_type >= len(c.semantic_types) do continue
+		style, styled := _semantic_style(c.e.theme, c.semantic_types[tok_type])
+		if !styled do continue
+		start, end := _rope_utf16_pos(d.text, line, col), _rope_utf16_pos(d.text, line, col + tok_len)
+		if end > start && start >= last_end {
+			append(&spans, editor.Span{start, end, style})
+			last_end = end
+		}
+	}
+	editor.set_spans(d, SEMANTIC_LAYER, d.version, spans[:])
 }
 
 @(private)

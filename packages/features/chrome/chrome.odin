@@ -42,9 +42,10 @@ width :: proc(text: ^rope.Node) -> int {
 }
 
 @(private)
-label :: proc(line, cursor_line: int, buf: []u8) -> string {
+label :: proc(e: ^editor.Editor, line, cursor_line: int, buf: []u8) -> string {
 	digits: [20]u8
-	number := strconv.write_int(digits[:], i64(line + 1), 10)
+	shown := abs(line - cursor_line) if e.options.relative_number && line != cursor_line else line + 1
+	number := strconv.write_int(digits[:], i64(shown), 10)
 	b := strings.builder_from_bytes(buf)
 	for _ in len(number) ..< MIN_DIGITS do strings.write_byte(&b, ' ')
 	strings.write_string(&b, number)

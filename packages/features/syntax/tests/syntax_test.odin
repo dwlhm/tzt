@@ -1,6 +1,7 @@
 package syntax_tests
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "tzt:editor"
@@ -397,4 +398,41 @@ rapid_edits_cancel_stale_job_and_converge :: proc(t: ^testing.T) {
 	for e.jobs.running > 0 do editor.collect(&e, wait = true)
 	layer, ok := find_layer(d, "syntax")
 	testing.expect(t, ok && layer.version == d.version)
+}
+
+@(test)
+external_conf_recipe_adds_new_language_without_recompile :: proc(t: ^testing.T) {
+	dir := testkit.scratch(t, "syntax-conf")
+	defer testkit.discard(dir)
+
+	// Intentionally unsorted keywords/types to verify automatic sorting.
+	testkit.write(
+		t,
+		dir,
+		"zig.conf",
+		"# Custom Zig recipe\next = .zig .zon\nline-comment = //\nblock-comment = false\nsingle-quote = char\npascal-types = true\nkeywords = return pub fn const\ntypes = usize u8 bool\n",
+	)
+	old := os.get_env("TZT_SYNTAX_DIR", context.temp_allocator)
+	os.set_env("TZT_SYNTAX_DIR", dir)
+	defer {
+		if old != "" do os.set_env("TZT_SYNTAX_DIR", old)
+		else do os.unset_env("TZT_SYNTAX_DIR")
+	}
+
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	src := "pub fn add(x: u8) usize {\n    // sum\n    return x;\n}\n"
+	d := editor.new_scratch(&k.e, "demo.zig", {}, nil, transmute([]u8)src)
+	for k.e.jobs.running > 0 do editor.collect(&k.e, wait = true)
+
+	layer, ok := find_layer(d, "syntax")
+	testing.expect(t, ok, "external .zig recipe should produce syntax layer")
+	sp, found := span_at(layer.spans[:], src, "pub")
+	testing.expect(t, found && sp.style == k.e.theme.keyword)
+	sp2, found2 := span_at(layer.spans[:], src, "u8")
+	testing.expect(t, found2 && sp2.style == k.e.theme.type_name)
+	sp3, found3 := span_at(layer.spans[:], src, "// sum")
+	testing.expect(t, found3 && sp3.style == k.e.theme.comment)
 }

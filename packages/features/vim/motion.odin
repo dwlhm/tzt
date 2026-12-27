@@ -318,7 +318,11 @@ object :: proc(t: ^Text, path: string, from: int, char: rune, around: bool) -> (
 	case '"', '\'', '`':
 		return _quoted(t, from, u8(char), around)
 	case 'f':
-		return _function_object(t, path, from, around)
+		return _scope_object(t, path, from, .Function, around)
+	case 'c':
+		return _scope_object(t, path, from, .Type_Decl, around)
+	case 'o':
+		return _scope_object(t, path, from, .Control, around)
 	case 'a':
 		return _argument_object(t, path, from, around)
 	case 'b':

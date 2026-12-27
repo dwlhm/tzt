@@ -85,6 +85,10 @@ click_at :: proc(e: ^Editor, row, col: int) -> bool {
 	top := layout.row_start(f, min(d.view.top, rope.length(d.text)))
 	start := layout.rows_from(f, top, row - rect.row)
 	column := max(col - rect.col - _gutter_width_for(e, d, rect.cols), 0)
+	if f.no_wrap {
+		move(d, layout.at_column(f, rope.line_of(d.text, start), column + d.view.left_col))
+		return true
+	}
 
 	// The clusters left of column are the row of a screen that wide. A row has
 	// at least one cluster, even one that reaches over column.
@@ -151,6 +155,43 @@ only_pane :: proc(e: ^Editor) {
 
 pane_count :: proc(e: ^Editor) -> int {
 	return _count_leaves(e.root_pane)
+}
+
+// resize_pane adjusts the nearest ancestor split on axis by delta cells
+// (positive grows the active pane, negative shrinks it).
+resize_pane :: proc(e: ^Editor, axis: Split_Axis, delta: int) {
+	if e.active_pane == nil || delta == 0 do return
+	_layout_panes(e)
+	child := e.active_pane
+	for {
+		parent := _find_parent(e.root_pane, child)
+		if parent == nil do return
+		if parent.axis == axis {
+			total := parent.rect.cols if axis == .Vertical else parent.rect.rows
+			avail := total - (1 if total >= 3 else 0)
+			if avail < 2 do return
+			signed := delta if parent.first == child else -delta
+			parent.ratio = clamp(parent.ratio + f32(signed) / f32(avail), 0.1, 0.9)
+			_layout_panes(e)
+			return
+		}
+		child = parent
+	}
+}
+
+// equalize_panes resets every split ratio to 0.5.
+equalize_panes :: proc(e: ^Editor) {
+	if e.root_pane == nil do return
+	_equalize_node(e.root_pane)
+	_layout_panes(e)
+}
+
+@(private)
+_equalize_node :: proc(node: ^Split_Node) {
+	if node == nil || node.is_leaf do return
+	node.ratio = 0.5
+	_equalize_node(node.first)
+	_equalize_node(node.second)
 }
 
 @(private)

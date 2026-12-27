@@ -54,7 +54,7 @@ memory_source := editor.Source {
 start :: proc(e: ^editor.Editor) {
 	editor.init(e)
 	append(&e.sources, memory_source)
-	e.gutter = {width = proc(_: ^rope.Node) -> int {return 2}, label = proc(_, _: int, _: []u8) -> string {return "|"}}
+	e.gutter = {width = proc(_: ^rope.Node) -> int {return 2}, label = proc(_: ^editor.Editor, _, _: int, _: []u8) -> string {return "|"}}
 	e.status = proc(e: ^editor.Editor, buf: []u8) -> string {return fmt.bprintf(buf, "my %s", "status")}
 	e.keyboard.press = proc(e: ^editor.Editor, _: rawptr, key: keys.Key) {
 		if key.name != .Char do return
