@@ -285,9 +285,9 @@ matching :: proc(t: ^Text, from: int) -> (at: int, ok: bool) {
 	return from, false
 }
 
-// object returns the bytes of a text object such as iw or a(.
+// object returns the bytes of a text object such as iw, a(, af, or aa.
 @(private)
-object :: proc(t: ^Text, from: int, char: rune, around: bool) -> (start, end: int, kind: Kind, ok: bool) {
+object :: proc(t: ^Text, path: string, from: int, char: rune, around: bool) -> (start, end: int, kind: Kind, ok: bool) {
 	text := t.flow.text
 	switch char {
 	case 'w', 'W':
@@ -317,6 +317,10 @@ object :: proc(t: ^Text, from: int, char: rune, around: bool) -> (start, end: in
 		return layout.text_start(t.flow, first), line_end(t, last), .Linewise, true
 	case '"', '\'', '`':
 		return _quoted(t, from, u8(char), around)
+	case 'f':
+		return _function_object(t, path, from, around)
+	case 'a':
+		return _argument_object(t, path, from, around)
 	case 'b':
 		return _bracketed(text, from, PAIRS[0], around)
 	case 'B':

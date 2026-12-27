@@ -397,7 +397,7 @@ _command_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 			return
 		}
 		switch c {
-		case 'g', 'f', 'F', 't', 'T', 'r', 'z', '"', '\'', '`':
+		case 'g', 'f', 'F', 't', 'T', 'r', 'z', '"', '\'', '`', '[', ']':
 			v.waiting = c
 			return
 		case 'm', '@':
@@ -707,8 +707,14 @@ _waited :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 			return
 		}
 		editor.fail(e, "Only the \"+ register can be named")
+	case '[', ']':
+		if c == 'f' {
+			m := function_jump(&t, d.path, d.view.cursor, waiting == ']', _count(v))
+			_move(e, v, &t, m, true, key)
+			return
+		}
 	case 'i', 'a':
-		start, end, kind, ok := object(&t, d.view.cursor, c, waiting == 'a')
+		start, end, kind, ok := object(&t, d.path, d.view.cursor, c, waiting == 'a')
 		if ok && v.operator != 0 {
 			_operate(e, v, &t, start, end, kind)
 			return
