@@ -33,20 +33,32 @@ Popup_Anchor :: enum {
 }
 
 Popup :: struct {
-	active:   bool,
-	anchor:   Popup_Anchor,
-	items:    [dynamic]string,
-	selected: int,
-	max_rows: int,
+	active:    bool,
+	anchor:    Popup_Anchor,
+	items:     [dynamic]string,
+	selected:  int,
+	max_rows:  int,
+	preview:   bool,
+	navigated: bool,
 }
 
-popup_show :: proc(e: ^Editor, anchor: Popup_Anchor, items: []string, selected := 0, max_rows := 10) {
+popup_show :: proc(
+	e: ^Editor,
+	anchor: Popup_Anchor,
+	items: []string,
+	selected := 0,
+	max_rows := 10,
+	preview := false,
+	navigated := false,
+) {
 	p := &e.popup
 	for item in p.items do delete(item)
 	clear(&p.items)
 	if len(items) == 0 {
 		p.active = false
 		p.selected = 0
+		p.preview = false
+		p.navigated = false
 		return
 	}
 	for item in items do append(&p.items, strings.clone(item))
@@ -54,6 +66,8 @@ popup_show :: proc(e: ^Editor, anchor: Popup_Anchor, items: []string, selected :
 	p.anchor = anchor
 	p.selected = clamp(selected, 0, len(p.items) - 1)
 	p.max_rows = max(max_rows, 1)
+	p.preview = preview
+	p.navigated = navigated
 }
 
 popup_move :: proc(e: ^Editor, delta: int) {
@@ -61,6 +75,7 @@ popup_move :: proc(e: ^Editor, delta: int) {
 	if !p.active || len(p.items) == 0 do return
 	n := len(p.items)
 	p.selected = ((p.selected + delta) % n + n) % n
+	p.navigated = true
 }
 
 popup_selected :: proc(e: ^Editor) -> (item: string, ok: bool) {
@@ -75,6 +90,8 @@ popup_close :: proc(e: ^Editor) {
 	clear(&p.items)
 	p.active = false
 	p.selected = 0
+	p.preview = false
+	p.navigated = false
 }
 
 // ask opens the prompt. complete returns the longer text for Tab, valid until

@@ -225,6 +225,24 @@ set_options_from_config_and_command :: proc(t: ^testing.T) {
 	testkit.press(&k, ":set wrap on\r")
 	testing.expect(t, !k.e.message.error)
 	testing.expect_value(t, k.e.options.wrap, true)
+
+	// auto-complete supports auto|manual|off and rejects invalid values.
+	testing.expect_value(t, k.e.options.auto_complete, editor.Auto_Complete_Mode.Auto)
+	testkit.press(&k, ":set auto-complete manual\r")
+	testing.expect(t, !k.e.message.error)
+	testing.expect_value(t, k.e.options.auto_complete, editor.Auto_Complete_Mode.Manual)
+
+	testkit.press(&k, ":set auto-complete off\r")
+	testing.expect(t, !k.e.message.error)
+	testing.expect_value(t, k.e.options.auto_complete, editor.Auto_Complete_Mode.Off)
+
+	testkit.press(&k, ":set auto-complete bogus\r")
+	testing.expect(t, k.e.message.error)
+	testing.expect_value(t, k.e.options.auto_complete, editor.Auto_Complete_Mode.Off)
+
+	testkit.press(&k, ":set auto-complete auto\r")
+	testing.expect(t, !k.e.message.error)
+	testing.expect_value(t, k.e.options.auto_complete, editor.Auto_Complete_Mode.Auto)
 }
 
 @(test)

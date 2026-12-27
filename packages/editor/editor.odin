@@ -5,6 +5,7 @@ package editor
 
 import "core:fmt"
 import "core:strings"
+import "core:time"
 import "tzt:buffer"
 import "tzt:glyph"
 import "tzt:jobs"
@@ -42,6 +43,7 @@ Editor :: struct {
 	popup:     Popup,
 	consent:   Consent,
 	hold:      Hold,
+	timer:     Timer,
 	message:   Message,
 }
 
@@ -59,11 +61,25 @@ Document :: struct {
 	hook_version: u64,
 }
 
+Auto_Complete_Mode :: enum {
+	Auto,
+	Manual,
+	Off,
+}
+
 Options :: struct {
 	tab_width:       int,
 	expand_tab:      bool,
 	relative_number: bool,
 	wrap:            bool,
+	auto_complete:   Auto_Complete_Mode,
+}
+
+Timer :: struct {
+	active:   bool,
+	deadline: time.Tick,
+	run:      proc(e: ^Editor, data: rawptr),
+	data:     rawptr,
 }
 
 View :: struct {
@@ -108,7 +124,7 @@ init :: proc(e: ^Editor) -> bool {
 	rope.pool_init(&e.pool)
 	jobs.init(&e.jobs) or_return
 	e.theme = default_theme()
-	e.options = {tab_width = glyph.TAB_STOP, wrap = true}
+	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto}
 	e.shape = .Block
 	_init_panes(e, _new_document(e, "", {}, nil, nil))
 	return true
@@ -182,6 +198,40 @@ press :: proc(e: ^Editor, key: keys.Key) {
 collect :: proc(e: ^Editor, wait := false) {
 	jobs.collect(&e.jobs, wait)
 	_release_held(e)
+	_settle(e)
+}
+
+// schedule_timer arms (or resets) a single-shot debounce timer. Zero idle CPU:
+// the host passes timeout_ms to poll and only wakes when the deadline arrives.
+schedule_timer :: proc(e: ^Editor, delay_ms: int, run: proc(e: ^Editor, data: rawptr), data: rawptr) {
+	d := time.Duration(max(delay_ms, 0)) * time.Millisecond
+	e.timer = {
+		active   = true,
+		deadline = time.tick_add(time.tick_now(), d),
+		run      = run,
+		data     = data,
+	}
+}
+
+cancel_timer :: proc(e: ^Editor) {
+	e.timer.active = false
+}
+
+// timeout_ms returns milliseconds until the armed timer fires, or -1 if none.
+timeout_ms :: proc(e: ^Editor) -> i32 {
+	if !e.timer.active do return -1
+	rem := time.tick_diff(time.tick_now(), e.timer.deadline)
+	if rem <= 0 do return 0
+	return i32((rem + time.Millisecond - 1) / time.Millisecond)
+}
+
+// tick fires the armed timer if its deadline has passed (or immediately when force is true).
+tick :: proc(e: ^Editor, force := false) {
+	if !e.timer.active do return
+	if !force && time.tick_diff(time.tick_now(), e.timer.deadline) > 0 do return
+	fn, data := e.timer.run, e.timer.data
+	e.timer.active = false
+	if fn != nil do fn(e, data)
 	_settle(e)
 }
 

@@ -437,3 +437,108 @@ buffer_word_completion_popup_cycles_and_accepts :: proc(t: ^testing.T) {
 	testing.expect(t, !k.e.popup.active)
 	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nalpha_one")
 }
+
+@(test)
+auto_popup_debounce_preview_filter_and_accept :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 12, 50)
+	defer testkit.stop(&k)
+
+	testkit.put(&k, "alpha_one alpha_two alpha_three")
+	// Typing "al" in Insert mode arms the debounce timer without opening popup yet.
+	testkit.press(&k, "oal")
+	testing.expect(t, !k.e.popup.active, "popup should wait for debounce before opening")
+	testing.expect(t, editor.timeout_ms(&k.e) >= 0, "debounce timer should be armed")
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nal\n")
+
+	// Firing the debounce timer opens preview popup without mutating buffer text.
+	editor.tick(&k.e, force = true)
+	testing.expect(t, k.e.popup.active, "auto-popup should open after debounce")
+	testing.expect(t, k.e.popup.preview)
+	testing.expect(t, !k.e.popup.navigated)
+	testing.expect_value(t, len(k.e.popup.items), 3)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nal\n")
+
+	// Enter without navigating closes popup and inserts a newline as normal.
+	testkit.press(&k, "\r")
+	testing.expect(t, !k.e.popup.active)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nal\n\n")
+
+	// Type "al", open popup, then extend to "alpha_t" -> filters cache immediately without needing tick.
+	testkit.press(&k, "al")
+	editor.tick(&k.e, force = true)
+	testing.expect_value(t, len(k.e.popup.items), 3)
+	testkit.press(&k, "pha_t")
+	testing.expect(t, k.e.popup.active, "extending same word should filter cache immediately")
+	testing.expect_value(t, len(k.e.popup.items), 2)
+
+	// Navigate down to "alpha_two" and press Enter -> accepts without newline.
+	testkit.press(&k, "\x1b[B")
+	testing.expect(t, k.e.popup.navigated)
+	testkit.press(&k, "\r")
+	testing.expect(t, !k.e.popup.active)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nal\nalpha_two\n")
+
+	// Tab accepts the first preview candidate directly.
+	testkit.press(&k, " al")
+	editor.tick(&k.e, force = true)
+	testing.expect(t, k.e.popup.active)
+	testkit.press(&k, "\t\x1b")
+	testing.expect(t, !k.e.popup.active)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two alpha_three\nal\nalpha_two alpha_one\n")
+}
+
+@(test)
+auto_complete_modes_manual_and_off :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 12, 50)
+	defer testkit.stop(&k)
+
+	testkit.put(&k, "alpha_one alpha_two")
+
+	// Manual mode: typing does not arm debounce or open popup, but Ctrl-n works.
+	testkit.press(&k, ":set auto-complete manual\r")
+	testkit.press(&k, "oal")
+	testing.expect_value(t, editor.timeout_ms(&k.e), i32(-1))
+	testing.expect(t, !k.e.popup.active)
+	testkit.press(&k, "\x0e")
+	testing.expect(t, k.e.popup.active)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two\nalpha_one\n")
+	testkit.press(&k, "\x1b")
+
+	// Off mode: neither typing nor Ctrl-n triggers completion.
+	testkit.press(&k, ":set auto-complete off\r")
+	testkit.press(&k, "oal\x0e")
+	testing.expect_value(t, editor.timeout_ms(&k.e), i32(-1))
+	testing.expect(t, !k.e.popup.active)
+	testing.expect_value(t, testkit.text(&k), "alpha_one alpha_two\nalpha_one\nal\n")
+	testkit.press(&k, "\x1b")
+}
+
+@(test)
+auto_popup_keeps_all_candidates_without_truncation :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 12, 50)
+	defer testkit.stop(&k)
+
+	b := strings.builder_make(context.temp_allocator)
+	for i in 0 ..< 70 {
+		fmt.sbprintf(&b, "w_%02d ", i)
+	}
+	strings.write_byte(&b, '\n')
+	testkit.put(&k, strings.to_string(b))
+
+	testkit.press(&k, "ow_")
+	editor.tick(&k.e, force = true)
+	testing.expect(t, k.e.popup.active)
+	testing.expect_value(t, len(k.e.popup.items), 70)
+
+	// Narrowing to "w_69" must still find the 70th candidate.
+	testkit.press(&k, "69")
+	testing.expect(t, !k.e.popup.active) // exact match already typed, no longer candidate
+	testkit.press(&k, "\x7f") // backspace to "w_6"
+	editor.tick(&k.e, force = true)
+	testing.expect(t, k.e.popup.active)
+	testing.expect_value(t, len(k.e.popup.items), 10)
+	testkit.press(&k, "\x1b")
+}

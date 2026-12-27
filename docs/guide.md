@@ -24,7 +24,7 @@ Edit Kode       :  daf/dif (fungsi)  dac/dic (type)  dao/dio (if/for)  daa/cia (
 Visual Expand   :  v lalu + / - (expand / shrink seleksi struktural bertahap)
 Shell & Filter  :  :!cmd (output buffer)   :r !cmd (sisip)   !ip sort (pipe filter)
 Cari & Pilih    :  /pola (file)   Ctrl-p / :pick (fuzzy file)   :find   :grep
-Autocomplete    :  Ctrl-n / Ctrl-p (Insert, popup LSP + fallback kata di buffer)
+Autocomplete    :  Otomatis muncul saat ketik (Tab terima, ↑/↓ pilih) atau Ctrl-n/p; :set auto-complete auto|manual|off
 Navigasi Proyek :  - (folder)     gs (Git status)   gh (Git log)   Ctrl-^ (file lalu)
 Opsi Cepat      :  :set tab-width 4   :set expandtab on   :set relative-number on   :set wrap off
 ```

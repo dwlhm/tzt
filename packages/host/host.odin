@@ -74,6 +74,9 @@ run :: proc(e: ^editor.Editor) -> Exit {
 			{fd = signals[0], events = {.IN}},
 		}
 		timeout := i32(ESCAPE_MS) if keys.waiting(&decoder) else -1
+		if t := editor.timeout_ms(e); t >= 0 && (timeout < 0 || t < timeout) {
+			timeout = t
+		}
 		ready := posix.poll(&polls[0], len(polls), timeout)
 		if ready < 0 do continue // a signal; it is in the pipe
 
@@ -99,6 +102,7 @@ run :: proc(e: ^editor.Editor) -> Exit {
 			editor.press(e, key)
 		}
 		if .IN in polls[1].revents do editor.collect(e)
+		editor.tick(e)
 	}
 	return .Done
 }

@@ -40,6 +40,7 @@ Pending_Req :: struct {
 	version:   u64,
 	cursor:    int,
 	then_save: bool,
+	auto:      bool,
 }
 
 // The span and note layers diagnostics are shown in.
@@ -106,8 +107,21 @@ Completion_Cache :: struct {
 	start:    int,
 	end:      int,
 	index:    int,
+	preview:  bool,
 	items:    [dynamic]string,
 }
+
+@(private)
+AUTO_COMPLETE_DEBOUNCE_MS :: 100
+
+@(private)
+AUTO_COMPLETE_MIN_PREFIX :: 2
+
+@(private)
+BUFFER_SCAN_WINDOW :: 32 * 1024
+
+@(private)
+AUTO_SCAN_WINDOW :: 16 * 1024
 
 @(private)
 MAX_DIAGNOSTICS :: 256
@@ -180,6 +194,7 @@ Client :: struct {
 	diagnostics:    map[string][dynamic]Diagnostic,
 	write_queue:    [dynamic]Pending_Write,
 	completion:     Completion_Cache,
+	auto_in_flight: bool,
 	semantic_types: [dynamic]string,
 	root:           string,
 }
@@ -201,6 +216,9 @@ add :: proc(e: ^editor.Editor) -> ^Client {
 	bind(e, c, "lsp-fix", _cmd_code_action)
 	bind(e, c, "lsp-complete", _cmd_complete)
 	bind(e, c, "lsp-complete-prev", _cmd_complete_prev)
+	bind(e, c, "lsp-complete-auto", _cmd_complete_auto)
+	bind(e, c, "lsp-complete-accept", _cmd_complete_accept)
+	bind(e, c, "lsp-complete-cancel", _cmd_complete_cancel)
 	bind(e, c, "lsp-rename", _cmd_rename)
 	bind(e, c, "lsp-config", _cmd_config)
 	bind(e, c, "lsp-auto", _cmd_auto)
@@ -363,16 +381,18 @@ stop :: proc(c: ^Client) {
 	if c.running {
 		_, _ = os.process_wait(c.process)
 	}
+	for c.reader_active do editor.collect(c.e, wait = true)
 	if c.stdout_r != nil {
 		os.close(c.stdout_r)
 		c.stdout_r = nil
 	}
-	for c.reader_active do editor.collect(c.e, wait = true)
 	c.running = false
 	c.initialized = false
+	c.auto_in_flight = false
 	clear(&c.pending)
 	for k in c.opened do delete(k)
 	clear(&c.opened)
+	if c.e != nil do editor.cancel_timer(c.e)
 	_clear_completion(c)
 	for st in c.semantic_types do delete(st)
 	clear(&c.semantic_types)
@@ -494,27 +514,137 @@ _cmd_complete_prev :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) 
 }
 
 @(private)
-_complete_step :: proc(c: ^Client, delta: int) {
+_cmd_complete_accept :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) {
+	c := (^Client)(data)
+	d := c.e.current
+	if c.completion.preview && d != nil && c.completion.doc == d &&
+	   len(c.completion.items) > 0 && c.completion.index >= 0 && c.completion.index < len(c.completion.items) {
+		item := c.completion.items[c.completion.index]
+		start := c.completion.start
+		end := d.view.cursor
+		if start <= end && end <= rope.length(d.text) {
+			editor.insert(c.e, start, end, item)
+		}
+	}
+	editor.cancel_timer(c.e)
+	_clear_completion(c)
+}
+
+@(private)
+_cmd_complete_cancel :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) {
+	c := (^Client)(data)
+	editor.cancel_timer(c.e)
+	_clear_completion(c)
+}
+
+@(private)
+_byte_before :: proc(d: ^editor.Document, cursor: int) -> u8 {
+	if cursor <= 0 || cursor > rope.length(d.text) do return 0
+	buf: [1]u8
+	rope.read(d.text, cursor - 1, buf[:])
+	return buf[0]
+}
+
+@(private)
+_is_dot_trigger :: proc(c: ^Client, d: ^editor.Document, cursor, prefix_len: int) -> bool {
+	return c.running && c.initialized && d.path != "" && prefix_len == 0 && _byte_before(d, cursor) == '.'
+}
+
+@(private)
+_cmd_complete_auto :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) {
+	c := (^Client)(data)
+	if c.e.options.auto_complete != .Auto do return
 	d := c.e.current
 	if d == nil do return
-	if c.completion.doc == d && c.completion.version == d.version &&
-	   d.view.cursor == c.completion.end && len(c.completion.items) > 1 {
-		n := len(c.completion.items)
-		c.completion.index = ((c.completion.index + delta) % n + n) % n
-		item := c.completion.items[c.completion.index]
-		c.completion.version = d.version + 1
-		editor.insert(c.e, c.completion.start, c.completion.end, item)
-		c.completion.end = c.completion.start + len(item)
-		c.completion.version = d.version
-		editor.popup_show(c.e, .Cursor, c.completion.items[:], c.completion.index, 8)
-		editor.say(c.e, "Completion %d/%d: %s", c.completion.index + 1, n, item)
+	cursor := d.view.cursor
+	word_start := _word_start_before(d, cursor)
+	prefix_len := cursor - word_start
+	is_dot := _is_dot_trigger(c, d, cursor, prefix_len)
+	if prefix_len < AUTO_COMPLETE_MIN_PREFIX && !is_dot {
+		editor.cancel_timer(c.e)
+		_clear_completion(c)
 		return
+	}
+	// Fast path: extending the same word filters cached items in-place (0 scan, 0 IPC).
+	if !is_dot && c.completion.preview && c.completion.doc == d &&
+	   c.completion.start == word_start && cursor > c.completion.end && len(c.completion.items) > 0 {
+		pbuf := make([]u8, prefix_len, context.temp_allocator)
+		prefix := string(rope.read(d.text, word_start, pbuf))
+		write_i := 0
+		for item in c.completion.items {
+			if len(item) > prefix_len && strings.has_prefix(item, prefix) {
+				c.completion.items[write_i] = item
+				write_i += 1
+			} else {
+				delete(item)
+			}
+		}
+		resize(&c.completion.items, write_i)
+		editor.cancel_timer(c.e)
+		if write_i == 0 {
+			_clear_completion(c)
+			return
+		}
+		c.completion.end = cursor
+		c.completion.version = d.version
+		c.completion.index = 0
+		editor.popup_show(c.e, .Cursor, c.completion.items[:], 0, 8, preview = true, navigated = false)
+		return
+	}
+	_clear_completion(c)
+	editor.schedule_timer(c.e, AUTO_COMPLETE_DEBOUNCE_MS, _on_auto_complete_timer, c)
+}
+
+@(private)
+_on_auto_complete_timer :: proc(e: ^editor.Editor, data: rawptr) {
+	c := (^Client)(data)
+	if e.options.auto_complete != .Auto || e.mode != "INSERT" do return
+	d := e.current
+	if d == nil do return
+	cursor := d.view.cursor
+	word_start := _word_start_before(d, cursor)
+	prefix_len := cursor - word_start
+	is_dot := _is_dot_trigger(c, d, cursor, prefix_len)
+	if prefix_len < AUTO_COMPLETE_MIN_PREFIX && !is_dot do return
+	if c.running && c.initialized && d.path != "" {
+		if c.auto_in_flight do return
+		c.auto_in_flight = true
+		_request_at_cursor(c, "textDocument/completion", .Completion, auto = true)
+		return
+	}
+	_complete_from_buffer(c, d, auto = true)
+}
+
+@(private)
+_complete_step :: proc(c: ^Client, delta: int) {
+	if c.e.options.auto_complete == .Off do return
+	d := c.e.current
+	if d == nil do return
+	editor.cancel_timer(c.e)
+	if c.completion.doc == d && c.completion.version == d.version && d.view.cursor == c.completion.end {
+		n := len(c.completion.items)
+		if c.completion.preview && c.e.popup.active && n > 0 {
+			c.completion.index = ((c.completion.index + delta) % n + n) % n
+			editor.popup_move(c.e, delta)
+			return
+		}
+		if !c.completion.preview && n > 1 {
+			c.completion.index = ((c.completion.index + delta) % n + n) % n
+			item := c.completion.items[c.completion.index]
+			c.completion.version = d.version + 1
+			editor.insert(c.e, c.completion.start, c.completion.end, item)
+			c.completion.end = c.completion.start + len(item)
+			c.completion.version = d.version
+			editor.popup_show(c.e, .Cursor, c.completion.items[:], c.completion.index, 8, preview = false, navigated = true)
+			editor.say(c.e, "Completion %d/%d: %s", c.completion.index + 1, n, item)
+			return
+		}
 	}
 	if c.running && c.initialized && d.path != "" {
-		_request_at_cursor(c, "textDocument/completion", .Completion)
+		_request_at_cursor(c, "textDocument/completion", .Completion, auto = false)
 		return
 	}
-	_complete_from_buffer(c, d)
+	_complete_from_buffer(c, d, auto = false)
 }
 
 @(private)
@@ -606,11 +736,14 @@ _ready_doc :: proc(c: ^Client) -> bool {
 }
 
 @(private)
-_request_at_cursor :: proc(c: ^Client, method: string, kind: Pending_Kind) {
+_request_at_cursor :: proc(c: ^Client, method: string, kind: Pending_Kind, auto := false) {
 	d, uri_esc, line, col, ok := _prepare_cursor_req(c)
-	if !ok do return
+	if !ok {
+		if kind == .Completion && auto do c.auto_in_flight = false
+		return
+	}
 	params := fmt.tprintf(`{{"textDocument":{{"uri":"%s"}},"position":{{"line":%d,"character":%d}}}}`, uri_esc, line, col)
-	_send_request(c, method, params, Pending_Req{kind = kind, doc = d, version = d.version, cursor = d.view.cursor})
+	_send_request(c, method, params, Pending_Req{kind = kind, doc = d, version = d.version, cursor = d.view.cursor, auto = auto})
 }
 
 @(private)
@@ -641,7 +774,14 @@ _on_open :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 @(private)
 _on_change :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	c := (^Client)(data)
-	if c.completion.doc == d && d.version != c.completion.version do _clear_completion(c)
+	if c.completion.doc == d && d.version != c.completion.version {
+		still_extending := c.completion.preview &&
+			c.e.mode == "INSERT" &&
+			c.e.options.auto_complete == .Auto &&
+			d.view.cursor > c.completion.end &&
+			_word_start_before(d, d.view.cursor) == c.completion.start
+		if !still_extending do _clear_completion(c)
+	}
 	if !_doc_ready(c, d) || rope.length(d.text) > MAX_SYNC_BYTES do return
 	ver, exists := c.opened[d.path]
 	if !exists {
@@ -986,6 +1126,10 @@ _handle_message :: proc(c: ^Client, payload: []u8) {
 @(private)
 _handle_response :: proc(c: ^Client, req: Pending_Req, obj: json.Object) {
 	if _, has_err := obj["error"]; has_err {
+		if req.kind == .Completion && req.auto {
+			c.auto_in_flight = false
+			return
+		}
 		editor.fail(c.e, "LSP request failed")
 		return
 	}
@@ -1144,7 +1288,11 @@ _follow_actions :: proc(state: rawptr, _: string, line: string, _: int) -> edito
 
 @(private)
 _handle_completion :: proc(c: ^Client, req: Pending_Req, result: json.Value, has_res: bool) {
+	if req.auto do c.auto_in_flight = false
 	if !has_res || !_doc_alive(c.e, req.doc) || req.doc.version != req.version || req.doc != c.e.current {
+		return
+	}
+	if req.auto && (c.e.options.auto_complete != .Auto || c.e.mode != "INSERT" || req.doc.view.cursor != req.cursor) {
 		return
 	}
 	arr: json.Array
@@ -1156,11 +1304,22 @@ _handle_completion :: proc(c: ^Client, req: Pending_Req, result: json.Value, has
 	case json.Null, json.Integer, json.Float, json.Boolean, json.String:
 		return
 	}
+	d := req.doc
+	word_start := _word_start_before(d, req.cursor)
+	prefix_len := req.cursor - word_start
 	if len(arr) == 0 {
-		_complete_from_buffer(c, req.doc)
+		if !req.auto || prefix_len >= AUTO_COMPLETE_MIN_PREFIX {
+			_complete_from_buffer(c, d, auto = req.auto)
+		}
 		return
 	}
+	prefix := ""
+	if prefix_len > 0 {
+		pbuf := make([]u8, prefix_len, context.temp_allocator)
+		prefix = string(rope.read(d.text, word_start, pbuf))
+	}
 	_clear_completion(c)
+	seen := make(map[string]struct{}, min(len(arr), 64), context.temp_allocator)
 	for entry in arr {
 		obj, ok := entry.(json.Object)
 		if !ok do continue
@@ -1170,26 +1329,48 @@ _handle_completion :: proc(c: ^Client, req: Pending_Req, result: json.Value, has
 		} else if lb, ok_l := obj["label"].(json.String); ok_l && lb != "" {
 			text = lb
 		}
-		if text != "" do append(&c.completion.items, strings.clone(text))
+		if text == "" || text in seen do continue
+		if req.auto && prefix_len > 0 && (len(text) <= prefix_len || !strings.has_prefix(text, prefix)) {
+			continue
+		}
+		seen[text] = {}
+		append(&c.completion.items, strings.clone(text))
 	}
 	if len(c.completion.items) == 0 {
-		_complete_from_buffer(c, req.doc)
+		if !req.auto || prefix_len >= AUTO_COMPLETE_MIN_PREFIX {
+			_complete_from_buffer(c, d, auto = req.auto)
+		}
 		return
 	}
-	d := req.doc
-	word_start := _word_start_before(d, req.cursor)
-	_apply_completion(c, d, word_start, req.cursor)
+	if req.auto {
+		_show_preview_completion(c, d, word_start, req.cursor)
+	} else {
+		_apply_completion(c, d, word_start, req.cursor)
+	}
 }
 
 @(private)
 _word_start_before :: proc(d: ^editor.Document, cursor: int) -> int {
 	line_start := rope.line_start(d.text, rope.line_of(d.text, cursor))
 	if cursor <= line_start do return cursor
-	buf := make([]u8, cursor - line_start, context.temp_allocator)
-	rope.read(d.text, line_start, buf)
-	i := len(buf)
-	for i > 0 && _is_word_byte(buf[i - 1]) do i -= 1
-	return line_start + i
+	MAX_WORD_LOOKBACK :: 256
+	from := max(line_start, cursor - MAX_WORD_LOOKBACK)
+	buf: [MAX_WORD_LOOKBACK]u8
+	got := rope.read(d.text, from, buf[:cursor - from])
+	i := len(got)
+	for i > 0 && _is_word_byte(got[i - 1]) do i -= 1
+	return from + i
+}
+
+@(private)
+_show_preview_completion :: proc(c: ^Client, d: ^editor.Document, word_start, cursor: int) {
+	c.completion.doc = d
+	c.completion.version = d.version
+	c.completion.start = word_start
+	c.completion.end = cursor
+	c.completion.index = 0
+	c.completion.preview = true
+	editor.popup_show(c.e, .Cursor, c.completion.items[:], 0, 8, preview = true, navigated = false)
 }
 
 @(private)
@@ -1202,8 +1383,9 @@ _apply_completion :: proc(c: ^Client, d: ^editor.Document, word_start, cursor: i
 	c.completion.start = word_start
 	c.completion.end = word_start + len(first)
 	c.completion.index = 0
+	c.completion.preview = false
 	if len(c.completion.items) > 1 {
-		editor.popup_show(c.e, .Cursor, c.completion.items[:], 0, 8)
+		editor.popup_show(c.e, .Cursor, c.completion.items[:], 0, 8, preview = false, navigated = true)
 		editor.say(c.e, "Completion 1/%d: %s (Ctrl-n/p)", len(c.completion.items), first)
 	} else {
 		editor.popup_close(c.e)
@@ -1212,21 +1394,22 @@ _apply_completion :: proc(c: ^Client, d: ^editor.Document, word_start, cursor: i
 }
 
 @(private)
-_complete_from_buffer :: proc(c: ^Client, d: ^editor.Document) {
+_complete_from_buffer :: proc(c: ^Client, d: ^editor.Document, auto := false) {
 	cursor := d.view.cursor
 	word_start := _word_start_before(d, cursor)
 	prefix_len := cursor - word_start
 	if prefix_len == 0 {
-		editor.say(c.e, "No completions")
+		if !auto do editor.say(c.e, "No completions")
+		else do _clear_completion(c)
 		return
 	}
 	pbuf := make([]u8, prefix_len, context.temp_allocator)
 	prefix := string(rope.read(d.text, word_start, pbuf))
 
-	WINDOW :: 32 * 1024
+	window := AUTO_SCAN_WINDOW if auto else BUFFER_SCAN_WINDOW
 	total := rope.length(d.text)
-	lo := max(cursor - WINDOW, 0)
-	hi := min(cursor + WINDOW, total)
+	lo := max(cursor - window, 0)
+	hi := min(cursor + window, total)
 	wbuf := make([]u8, hi - lo, context.temp_allocator)
 	rope.read(d.text, lo, wbuf)
 
@@ -1245,19 +1428,23 @@ _complete_from_buffer :: proc(c: ^Client, d: ^editor.Document) {
 			if word not_in seen {
 				seen[word] = {}
 				append(&found, word)
-				if len(found) >= 64 do break
 			}
 		}
 		i = j
 	}
 	if len(found) == 0 {
-		editor.say(c.e, "No completions")
+		if !auto do editor.say(c.e, "No completions")
+		else do _clear_completion(c)
 		return
 	}
 	slice.sort(found[:])
 	_clear_completion(c)
 	for w in found do append(&c.completion.items, strings.clone(w))
-	_apply_completion(c, d, word_start, cursor)
+	if auto {
+		_show_preview_completion(c, d, word_start, cursor)
+	} else {
+		_apply_completion(c, d, word_start, cursor)
+	}
 }
 
 @(private)
@@ -1265,6 +1452,7 @@ _clear_completion :: proc(c: ^Client) {
 	for s in c.completion.items do delete(s)
 	clear(&c.completion.items)
 	c.completion.doc = nil
+	c.completion.preview = false
 	if c.e != nil do editor.popup_close(c.e)
 }
 

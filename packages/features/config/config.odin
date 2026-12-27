@@ -203,13 +203,20 @@ _cmd_set :: proc(e: ^editor.Editor, _: rawptr, args: string, _: bool) {
 	rest := strings.trim_space(args)
 	if rest == "" {
 		o := e.options
+		ac := "auto"
+		switch o.auto_complete {
+		case .Auto:   ac = "auto"
+		case .Manual: ac = "manual"
+		case .Off:    ac = "off"
+		}
 		editor.say(
 			e,
-			"tab-width=%d expandtab=%s relative-number=%s wrap=%s",
+			"tab-width=%d expandtab=%s relative-number=%s wrap=%s auto-complete=%s",
 			o.tab_width,
 			"on" if o.expand_tab else "off",
 			"on" if o.relative_number else "off",
 			"on" if o.wrap else "off",
+			ac,
 		)
 		return
 	}
@@ -230,6 +237,22 @@ _apply_set_line :: proc(e: ^editor.Editor, rest: string) -> bool {
 		n, ok := strconv.parse_int(val, 10)
 		if !ok || n < 1 || n > 16 do return false
 		e.options.tab_width = n
+		return true
+	}
+	if key == "auto-complete" {
+		switch val {
+		case "auto":
+			e.options.auto_complete = .Auto
+		case "manual":
+			e.options.auto_complete = .Manual
+			editor.cancel_timer(e)
+		case "off":
+			e.options.auto_complete = .Off
+			editor.cancel_timer(e)
+			if e.popup.active && e.popup.anchor == .Cursor do editor.popup_close(e)
+		case:
+			return false
+		}
 		return true
 	}
 	if val != "on" && val != "off" do return false

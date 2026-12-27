@@ -54,7 +54,7 @@ Jika kamu memiliki language server terpasang (`ols`, `pyright`, `rust-analyzer`,
 
 | Tombol / Perintah | Fungsi |
 | --- | --- |
-| `Ctrl-n` / `Ctrl-p` (Insert) | Buka & navigasi **popup autocomplete** (dari LSP, otomatis *fallback* ke kata di buffer saat tanpa LSP; `Down`/`Up` navigasi, `Enter` terima, `Esc` tutup) |
+| Auto-popup / `Ctrl-n` / `Ctrl-p` (Insert) | **Popup autocomplete** (dari LSP, *fallback* ke kata di buffer). Muncul otomatis saat ngetik (debounce ~100 ms; `Tab` terima, `Down`/`Up` navigasi, `Enter` terima jika sudah navigasi, `Esc` tutup). Atur mode lewat `set auto-complete auto|manual|off` |
 | `gd` atau `:lsp-def` | *Go to definition* (kembali dengan `Ctrl-o`) |
 | `ga` atau `:lsp-fix` | Jalankan *code action / quick fix* |
 | `K` atau `:lsp-hover` | Tampilkan dokumentasi / tipe simbol di bawah kursor |

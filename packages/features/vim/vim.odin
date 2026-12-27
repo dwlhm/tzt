@@ -259,7 +259,10 @@ _reset :: proc(v: ^Vim) {
 
 @(private)
 _set_mode :: proc(e: ^editor.Editor, v: ^Vim, mode: Mode) {
-	if mode != .Insert && e.popup.active do editor.popup_close(e)
+	if mode != .Insert {
+		editor.cancel_timer(e)
+		if e.popup.active do editor.popup_close(e)
+	}
 	if mode == .Normal || mode == .Insert do clear(&v.sel_stack)
 	v.mode = mode
 	e.mode = MODE_NAMES[mode]
@@ -1715,9 +1718,17 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 		case .Up:
 			editor.run(e, "lsp-complete-prev")
 			return
-		case .Enter:
-			editor.popup_close(e)
+		case .Tab:
+			if "lsp-complete-accept" in e.commands do editor.run(e, "lsp-complete-accept")
+			else do editor.popup_close(e)
 			return
+		case .Enter:
+			if !e.popup.preview || e.popup.navigated {
+				if "lsp-complete-accept" in e.commands do editor.run(e, "lsp-complete-accept")
+				else do editor.popup_close(e)
+				return
+			}
+			editor.popup_close(e)
 		}
 		if key.name != .Char || key.mods != {.Ctrl} || (key.char != 'n' && key.char != 'p' && key.char != ' ') {
 			editor.popup_close(e)
@@ -1725,17 +1736,22 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 	}
 	#partial switch key.name {
 	case .Paste:
+		editor.cancel_timer(e)
 		// Terminals send line breaks inside a paste as carriage returns.
 		text, _ := strings.replace_all(key.text, "\r\n", "\n", context.temp_allocator)
 		text, _ = strings.replace_all(text, "\r", "\n", context.temp_allocator)
 		_type(e, text)
 	case .Enter:
+		editor.cancel_timer(e)
 		_new_line(e, &t, first_nonblank(&t, line))
 	case .Tab:
+		editor.cancel_timer(e)
 		editor.insert(e, cursor, cursor, _indent_unit(e, &t, line))
 	case .Backspace:
 		erase_to(e, &t, line, glyph.prev(d.text, cursor))
+		if e.options.auto_complete == .Auto && "lsp-complete-auto" in e.commands do editor.run(e, "lsp-complete-auto")
 	case .Delete:
+		editor.cancel_timer(e)
 		if cursor < line_end(&t, line) {
 			editor.change(e, cursor, after(&t, cursor), nil, cursor)
 		} else if line < layout.last_line(d.text) {
@@ -1744,16 +1760,21 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 	case .Char:
 		if key.mods == {.Ctrl} {
 			if key.char == 'w' {
+				editor.cancel_timer(e)
 				back, _ := word_back(&t, cursor, false)
 				erase_to(e, &t, line, max(back, layout.text_start(t.flow, line)))
 			}
-			if key.char == 'u' do erase_to(e, &t, line, layout.text_start(t.flow, line))
+			if key.char == 'u' {
+				editor.cancel_timer(e)
+				erase_to(e, &t, line, layout.text_start(t.flow, line))
+			}
 			if key.char == 'n' || key.char == ' ' do editor.run(e, "lsp-complete")
 			if key.char == 'p' do editor.run(e, "lsp-complete-prev")
 			return
 		}
 		if key.mods != {} do return
 		if key.char == '}' {
+			editor.cancel_timer(e)
 			ls := layout.text_start(t.flow, line)
 			if cursor > ls && first_nonblank(&t, line) >= cursor {
 				unit := _indent_unit(e, &t, line)
@@ -1772,7 +1793,9 @@ _insert_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) {
 		}
 		bytes, size := utf8.encode_rune(key.char)
 		editor.insert(e, cursor, cursor, string(bytes[:size]))
+		if e.options.auto_complete == .Auto && "lsp-complete-auto" in e.commands do editor.run(e, "lsp-complete-auto")
 	case:
+		editor.cancel_timer(e)
 		// A move ends the undo step, like leaving insert mode does.
 		buffer.group_end(&d.buffer)
 		buffer.group_begin(&d.buffer)
