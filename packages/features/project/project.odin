@@ -205,8 +205,9 @@ _done :: proc(data: rawptr) {
 	buf_name := "[find]" if job.mode == .Find else "[grep]"
 	src := editor.Source{forget = forget, follow = follow}
 	if job.mode == .Grep do src.save = _save_grep
-	editor.new_scratch(e, buf_name, src, state, job.output[:])
-	editor.say(e, "%d %s", job.count, "files" if job.mode == .Find else "matches")
+	if editor.new_scratch(e, buf_name, src, state, job.output[:]) != nil {
+		editor.say(e, "%d %s", job.count, "files" if job.mode == .Find else "matches")
+	}
 }
 
 @(private)

@@ -7,6 +7,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import csync "core:sync"
 import "core:sys/darwin"
 import "core:sys/posix"
 
@@ -47,6 +48,12 @@ copy_exclusive :: proc(from, to: string) -> bool {
 @(private)
 F_FULLFSYNC :: posix.FCNTL_Cmd(51)
 
+@(private)
+F_SETNOSIGPIPE :: posix.FCNTL_Cmd(73)
+
+@(private)
+tmp_seq: u64
+
 // sync returns once the file is on the disk itself. Plain fsync leaves it in
 // the drive's own cache on macOS; some file systems only have that one.
 sync :: proc(fd: posix.FD) -> bool {
@@ -69,48 +76,66 @@ problem :: proc(doing: string) -> string {
 	return fmt.aprintf("%s: %s", doing, posix.strerror(posix.errno()))
 }
 
-// atomic_write replaces path via a temporary sibling file, fsync, and rename.
-// Returns "" on success, or an allocated error description.
-atomic_write :: proc(path: string, bytes: []u8, tag: string) -> string {
-	tmp := fmt.tprintf("%s/.tzt-%s-%d", filepath.dir(path), tag, posix.getpid())
-	c_tmp := c_path(tmp)
-	fd := posix.open(c_tmp, {.WRONLY, .CREAT, .TRUNC, .CLOEXEC}, posix.mode_t{.IRUSR, .IWUSR, .IRGRP, .IROTH})
-	if fd < 0 do return problem(filepath.base(path))
-	ok := true
-	rest := bytes
-	for len(rest) > 0 {
+// write_all writes every byte to fd, retrying on EINTR.
+write_all :: proc(fd: posix.FD, bytes: []u8) -> bool {
+	for rest := bytes; len(rest) > 0; {
 		n := posix.write(fd, raw_data(rest), len(rest))
 		if n < 0 {
 			if posix.errno() == .EINTR do continue
-			ok = false
-			break
+			return false
 		}
-		if n == 0 {
-			ok = false
-			break
-		}
+		if n == 0 do return false
 		rest = rest[n:]
 	}
+	return true
+}
+
+// atomic_write replaces path via a temporary sibling file, fsync, and rename.
+// Preserves existing file permissions/metadata when path already exists.
+// Returns "" on success, or an allocated error description.
+atomic_write :: proc(path: string, bytes: []u8, tag: string) -> string {
+	seq := csync.atomic_add(&tmp_seq, 1)
+	tmp := fmt.tprintf("%s/.tzt-%s-%d-%d", filepath.dir(path), tag, posix.getpid(), seq)
+	c_tmp := c_path(tmp)
+	c_dst := c_path(path)
+
+	existing: posix.stat_t
+	exists := posix.lstat(c_dst, &existing) == .OK
+	if !exists && posix.errno() != .ENOENT do return problem(filepath.base(path))
+
+	mode := posix.mode_t{.IRUSR, .IWUSR} if exists else posix.mode_t{.IRUSR, .IWUSR, .IRGRP, .IWGRP, .IROTH, .IWOTH}
+	fd := posix.open(c_tmp, {.WRONLY, .CREAT, .EXCL, .CLOEXEC}, mode)
+	if fd < 0 do return problem(filepath.base(path))
+	ok := true
+	if exists && darwin.copyfile(c_dst, c_tmp, nil, darwin.COPYFILE_METADATA) != 0 {
+		ok = false
+	}
+	if ok do ok = write_all(fd, bytes)
 	if ok do ok = sync(fd)
 	posix.close(fd)
-	if !ok || posix.rename(c_tmp, c_path(path)) != 0 {
+	if !ok || posix.rename(c_tmp, c_dst) != 0 {
 		posix.unlink(c_tmp)
 		return problem(filepath.base(path))
 	}
 	return ""
 }
 
-// trash_directory creates a unique directory under XDG_STATE_HOME/tzt/trash
-// for items removed by a save.
-trash_directory :: proc() -> (path, err_msg: string) {
+// state_dir returns XDG_STATE_HOME/tzt/<sub> (falling back to ~/.local/state).
+state_dir :: proc(sub: string, allocator := context.temp_allocator) -> string {
 	state := os.get_env("XDG_STATE_HOME", context.temp_allocator)
 	if state == "" {
 		home := strings.trim_suffix(os.get_env("HOME", context.temp_allocator), "/")
 		state = fmt.tprintf("%s/.local/state", home)
 	}
+	return fmt.aprintf("%s/tzt/%s", strings.trim_suffix(state, "/"), sub, allocator = allocator)
+}
+
+// trash_directory creates a unique directory under XDG_STATE_HOME/tzt/trash
+// for items removed by a save.
+trash_directory :: proc() -> (path, err_msg: string) {
 	now: posix.timespec
 	posix.clock_gettime(.REALTIME, &now)
-	path = fmt.tprintf("%s/tzt/trash/%d-%d", strings.trim_suffix(state, "/"), i64(now.tv_sec), now.tv_nsec)
+	path = fmt.tprintf("%s/%d-%d", state_dir("trash"), i64(now.tv_sec), now.tv_nsec)
 	if err := os.make_directory_all(path); err != nil do return "", fmt.aprintf("%s: %v", path, err)
 	return path, ""
 }
@@ -168,19 +193,65 @@ run_command :: proc(argv: []string, cwd := "", stdin_data := "") -> Process_Resu
 	}
 
 	if in_w != nil {
-		rest := transmute([]u8)stdin_data
-		for len(rest) > 0 {
-			n, werr := os.write(in_w, rest)
-			if werr != nil || n <= 0 do break
-			rest = rest[n:]
-		}
-		os.close(in_w)
+		in_fd := posix.FD(os.fd(in_w))
+		posix.fcntl(in_fd, .SETFL, posix.O_Flags{.NONBLOCK})
+		posix.fcntl(in_fd, F_SETNOSIGPIPE, c.int(1))
 	}
+	posix.fcntl(posix.FD(os.fd(out_r)), .SETFL, posix.O_Flags{.NONBLOCK})
+	posix.fcntl(posix.FD(os.fd(err_r)), .SETFL, posix.O_Flags{.NONBLOCK})
 
-	stdout_buf := _read_pipe(out_r)
-	os.close(out_r)
-	stderr_buf := _read_pipe(err_r)
-	os.close(err_r)
+	stdout_buf := make([dynamic]u8)
+	stderr_buf := make([dynamic]u8)
+	rest := transmute([]u8)stdin_data
+
+	for in_w != nil || out_r != nil || err_r != nil {
+		polls: [3]posix.pollfd
+		kinds: [3]u8
+		count := 0
+		if in_w != nil {
+			polls[count] = {fd = posix.FD(os.fd(in_w)), events = {.OUT}}
+			kinds[count] = 'i'
+			count += 1
+		}
+		if out_r != nil {
+			polls[count] = {fd = posix.FD(os.fd(out_r)), events = {.IN}}
+			kinds[count] = 'o'
+			count += 1
+		}
+		if err_r != nil {
+			polls[count] = {fd = posix.FD(os.fd(err_r)), events = {.IN}}
+			kinds[count] = 'e'
+			count += 1
+		}
+		ready := posix.poll(&polls[0], posix.nfds_t(count), -1)
+		if ready < 0 {
+			if posix.errno() == .EINTR do continue
+			break
+		}
+		for i in 0 ..< count {
+			if polls[i].revents == {} do continue
+			switch kinds[i] {
+			case 'i':
+				if _drain_stdin(polls[i].fd, &rest) {
+					os.close(in_w)
+					in_w = nil
+				}
+			case 'o':
+				if _drain_read(polls[i].fd, &stdout_buf) {
+					os.close(out_r)
+					out_r = nil
+				}
+			case 'e':
+				if _drain_read(polls[i].fd, &stderr_buf) {
+					os.close(err_r)
+					err_r = nil
+				}
+			}
+		}
+	}
+	if in_w != nil do os.close(in_w)
+	if out_r != nil do os.close(out_r)
+	if err_r != nil do os.close(err_r)
 
 	pstate, werr := os.process_wait(proc_h)
 	if werr != nil {
@@ -188,17 +259,40 @@ run_command :: proc(argv: []string, cwd := "", stdin_data := "") -> Process_Resu
 		delete(stderr_buf)
 		return {}
 	}
-	return {stdout = stdout_buf, stderr = stderr_buf, exit_code = pstate.exit_code, ok = true}
+	return {stdout = stdout_buf[:], stderr = stderr_buf[:], exit_code = pstate.exit_code, ok = true}
 }
 
 @(private)
-_read_pipe :: proc(f: ^os.File) -> []u8 {
-	out := make([dynamic]u8)
+_drain_stdin :: proc(fd: posix.FD, rest: ^[]u8) -> (done: bool) {
+	for len(rest^) > 0 {
+		n := posix.write(fd, raw_data(rest^), len(rest^))
+		if n > 0 {
+			rest^ = rest^[n:]
+			continue
+		}
+		if n < 0 {
+			e := posix.errno()
+			if e == .EINTR do continue
+			if e == .EAGAIN || e == .EWOULDBLOCK do return false
+		}
+		return true
+	}
+	return true
+}
+
+@(private)
+_drain_read :: proc(fd: posix.FD, out: ^[dynamic]u8) -> (done: bool) {
 	chunk: [4096]u8 = ---
 	for {
-		n, err := os.read(f, chunk[:])
-		if n > 0 do append(&out, ..chunk[:n])
-		if err != nil || n == 0 do break
+		n := posix.read(fd, &chunk[0], len(chunk))
+		if n > 0 {
+			append(out, ..chunk[:n])
+			continue
+		}
+		if n == 0 do return true
+		e := posix.errno()
+		if e == .EINTR do continue
+		if e == .EAGAIN || e == .EWOULDBLOCK do return false
+		return true
 	}
-	return out[:]
 }

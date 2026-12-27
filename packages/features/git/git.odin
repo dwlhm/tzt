@@ -8,9 +8,11 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "tzt:disk"
 import "tzt:editor"
+import "tzt:jobs"
 import "tzt:rope"
 
 SCHEME :: "git://"
@@ -370,59 +372,107 @@ _find_repo_root :: proc(start: string, allocator := context.temp_allocator) -> (
 }
 
 @(private)
-_repo_and_scope :: proc(e: ^editor.Editor) -> (repo, rel: string, ok: bool) {
-	if u, is_git := _parse_uri(e.current.path); is_git {
-		return u.repo, u.rel, true
+_repo_and_scope_from_path :: proc(cur_path: string, allocator := context.temp_allocator) -> (repo, rel: string, ok: bool) {
+	if u, is_git := _parse_uri(cur_path); is_git {
+		return strings.clone(u.repo, allocator), strings.clone(u.rel, allocator), true
 	}
 	start := ""
-	if e.current.path != "" {
+	if cur_path != "" {
 		info: posix.stat_t
-		if posix.stat(disk.c_path(e.current.path), &info) == .OK && posix.S_ISDIR(info.st_mode) {
-			start = e.current.path
+		if posix.stat(disk.c_path(cur_path), &info) == .OK && posix.S_ISDIR(info.st_mode) {
+			start = cur_path
 		} else {
-			start = filepath.dir(e.current.path)
+			start = filepath.dir(cur_path)
 		}
 	} else {
 		cwd, err := os.get_working_directory(context.temp_allocator)
 		if err != nil do return "", "", false
 		start = cwd
 	}
-	repo, ok = _find_repo_root(start)
+	repo, ok = _find_repo_root(start, allocator)
 	if !ok do return "", "", false
-	if e.current.path != "" {
-		cur := strings.trim_suffix(e.current.path, "/")
+	if cur_path != "" {
+		cur := strings.trim_suffix(cur_path, "/")
 		prefix := fmt.tprintf("%s/", strings.trim_suffix(repo, "/"))
 		if strings.has_prefix(cur, prefix) {
-			rel = cur[len(prefix):]
+			rel = strings.clone(cur[len(prefix):], allocator)
 		}
 	}
 	return repo, rel, true
 }
 
 @(private)
-_cmd_view :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
-	repo, rel, ok := _repo_and_scope(e)
-	if !ok {
-		editor.fail(e, "Not inside a git repository")
-		return
-	}
-	#partial switch View_Kind(uintptr(data)) {
+Resolve_Job :: struct {
+	e:         ^editor.Editor,
+	cur_path:  string,
+	kind:      View_Kind,
+	scope:     Diff_Scope,
+	repo, rel: string,
+	found:     bool,
+	ticket:    u64,
+	cancelled: bool,
+}
+
+@(private)
+_open_git_view :: proc(e: ^editor.Editor, kind: View_Kind, scope: Diff_Scope, repo, rel: string) {
+	#partial switch kind {
 	case .Status:   editor.open(e, _status_uri(repo, rel))
 	case .Log:      editor.open(e, _log_uri(repo, rel))
 	case .Branches: editor.open(e, _branches_uri(repo))
+	case .Diff:     editor.open(e, _diff_uri(repo, scope, rel))
 	}
 }
 
 @(private)
-_cmd_diff :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
-	repo, rel, ok := _repo_and_scope(e)
-	if !ok {
+_start_git_view :: proc(e: ^editor.Editor, kind: View_Kind, scope: Diff_Scope) {
+	if u, is_git := _parse_uri(e.current.path); is_git {
+		_open_git_view(e, kind, scope, u.repo, u.rel)
+		return
+	}
+	job := new(Resolve_Job)
+	job.e = e
+	job.cur_path = strings.clone(e.current.path)
+	job.kind = kind
+	job.scope = scope
+	job.ticket = editor.hold(e, &job.cancelled)
+	jobs.start(&e.jobs, job, _resolve_work, _resolve_done)
+}
+
+@(private)
+_resolve_work :: proc(data: rawptr) {
+	job := (^Resolve_Job)(data)
+	if sync.atomic_load(&job.cancelled) do return
+	job.repo, job.rel, job.found = _repo_and_scope_from_path(job.cur_path, context.allocator)
+}
+
+@(private)
+_resolve_done :: proc(data: rawptr) {
+	job := (^Resolve_Job)(data)
+	e := job.e
+	defer {
+		delete(job.cur_path)
+		delete(job.repo)
+		delete(job.rel)
+		free(job)
+	}
+	if !editor.unhold(e, job.ticket) || sync.atomic_load(&job.cancelled) do return
+	if !job.found {
 		editor.fail(e, "Not inside a git repository")
 		return
 	}
+	_open_git_view(e, job.kind, job.scope, job.repo, job.rel)
+}
+
+@(private)
+_cmd_view :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
+	_start_git_view(e, View_Kind(uintptr(data)), .Unstaged)
+}
+
+@(private)
+_cmd_diff :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
 	arg := strings.trim_space(arguments)
 	scope := Diff_Scope.Staged if arg == "--staged" || arg == "staged" else Diff_Scope.Unstaged
-	editor.open(e, _diff_uri(repo, scope, rel))
+	_start_git_view(e, .Diff, scope)
 }
 
 @(private)

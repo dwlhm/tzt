@@ -150,6 +150,9 @@ SIGWINCH :: posix.Signal(28)
 
 @(private)
 _catch_signals :: proc() {
+	ignore := posix.sigaction_t{sa_handler = auto_cast posix.SIG_IGN}
+	posix.sigaction(.SIGPIPE, &ignore, nil)
+
 	notice := posix.sigaction_t {
 		sa_handler = proc "c" (signal: posix.Signal) {
 			byte := [1]u8{u8(signal)}

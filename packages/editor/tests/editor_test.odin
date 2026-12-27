@@ -586,3 +586,58 @@ uri_source_parent_and_follow_line :: proc(t: ^testing.T) {
 	wait(&e)
 	testing.expect_value(t, e.current.path, "virt://root")
 }
+
+@(test)
+new_scratch_refuses_refresh_while_saving :: proc(t: ^testing.T) {
+	Scratch_State :: struct {
+		id:      int,
+		freed:   ^int,
+		started: ^sync.Sema,
+		release: ^sync.Sema,
+	}
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+
+	freed_first := 0
+	freed_second := 0
+	started: sync.Sema
+	release: sync.Sema
+
+	src := editor.Source {
+		save = proc(s: ^editor.Save) -> editor.Save_Status {
+			st := (^Scratch_State)(s.state)
+			sync.post(st.started)
+			sync.wait(st.release)
+			// State must still be alive while save runs.
+			if st.freed^ != 0 do return .Failed
+			s.message = strings.clone("saved")
+			return .Saved
+		},
+		forget = proc(raw: rawptr) {
+			if raw == nil do return
+			st := (^Scratch_State)(raw)
+			st.freed^ += 1
+			free(st)
+		},
+	}
+
+	s1 := new_clone(Scratch_State{id = 1, freed = &freed_first, started = &started, release = &release})
+	d := editor.new_scratch(&e, "[grep]", src, s1, transmute([]u8)string("one"))
+	testing.expect(t, d != nil)
+
+	editor.save(&e)
+	sync.wait(&started)
+
+	s2 := new_clone(Scratch_State{id = 2, freed = &freed_second, started = &started, release = &release})
+	refreshed := editor.new_scratch(&e, "[grep]", src, s2, transmute([]u8)string("two"))
+	testing.expect(t, refreshed == nil)
+	testing.expect(t, e.message.error)
+	testing.expect_value(t, freed_first, 0)
+	testing.expect_value(t, freed_second, 1)
+
+	sync.post(&release)
+	wait(&e)
+	testing.expect(t, !e.message.error, e.message.text)
+	testing.expect_value(t, freed_first, 0)
+}

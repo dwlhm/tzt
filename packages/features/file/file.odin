@@ -167,11 +167,11 @@ _replace :: proc(s: ^editor.Save, state: ^State, path: string, exists: bool, inf
 	size := rope.length(s.text)
 	for at := 0; at < size; {
 		chunk, start := rope.chunk_at(s.text, at)
-		if !_write(fd, chunk[at - start:]) do return disk.problem(filepath.base(path))
+		if !disk.write_all(fd, chunk[at - start:]) do return disk.problem(filepath.base(path))
 		at = start + len(chunk)
 	}
 	if !state.no_final_break && _lacks_final_break(s.text) {
-		if !_write(fd, {'\n'}) do return disk.problem(filepath.base(path))
+		if !disk.write_all(fd, {'\n'}) do return disk.problem(filepath.base(path))
 	}
 	if !disk.sync(fd) do return disk.problem(filepath.base(path))
 	if posix.rename(c_temporary, disk.c_path(path)) != 0 do return disk.problem(filepath.base(path))
@@ -184,19 +184,6 @@ _replace :: proc(s: ^editor.Save, state: ^State, path: string, exists: bool, inf
 		posix.close(dir_fd)
 	}
 	return ""
-}
-
-@(private)
-_write :: proc(fd: posix.FD, bytes: []u8) -> bool {
-	for rest := bytes; len(rest) > 0; {
-		n := posix.write(fd, raw_data(rest), len(rest))
-		if n < 0 {
-			if posix.errno() == .EINTR do continue
-			return false
-		}
-		rest = rest[n:]
-	}
-	return true
 }
 
 @(private)

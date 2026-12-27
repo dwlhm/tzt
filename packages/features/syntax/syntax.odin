@@ -12,7 +12,7 @@ import "tzt:editor"
 import "tzt:jobs"
 import "tzt:rope"
 
-MAX_FILE_BYTES :: 1 * 1024 * 1024
+MAX_FILE_BYTES :: 128 * 1024
 
 // The window around the top of the view, before it is widened to whole lines.
 // An edit highlights it again within the frame, so its size is time per key.
@@ -332,6 +332,7 @@ _on_open_or_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document)
 	}
 	state.window = {}
 	if state.in_flight {
+		if state.current_job != nil do sync.atomic_store(&state.current_job.cancelled, true)
 		state.pending = true
 		return
 	}

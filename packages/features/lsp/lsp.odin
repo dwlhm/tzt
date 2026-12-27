@@ -13,6 +13,7 @@ import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:sync"
+import "core:unicode/utf8"
 import "tzt:buffer"
 import "tzt:disk"
 import "tzt:editor"
@@ -1189,8 +1190,9 @@ _handle_rename :: proc(c: ^Client, req: Pending_Req, result: json.Value, has_res
 		if i > 0 do strings.write_byte(&b, '\n')
 		fmt.sbprintf(&b, "%s (%d edits)", f.path, len(f.edits))
 	}
-	editor.new_scratch(c.e, "[rename]", {save = _save_rename, forget = _forget_rename}, state, b.buf[:])
-	editor.say(c.e, "Rename plan ready (%d files) — :w to preview and apply", len(state.files))
+	if editor.new_scratch(c.e, "[rename]", {save = _save_rename, forget = _forget_rename}, state, b.buf[:]) != nil {
+		editor.say(c.e, "Rename plan ready (%d files) — :w to preview and apply", len(state.files))
+	}
 }
 
 @(private)
@@ -1249,11 +1251,50 @@ _apply_workspace_files :: proc(c: ^Client, target: ^editor.Document, files: []Fi
 }
 
 @(private)
+_utf16_to_byte :: proc(line: []u8, utf16_col: int) -> int {
+	if utf16_col <= 0 do return 0
+	units := 0
+	i := 0
+	for i < len(line) && units < utf16_col {
+		r, w := utf8.decode_rune_in_bytes(line[i:])
+		if w <= 0 do break
+		step := 2 if r >= 0x10000 else 1
+		if units + step > utf16_col do break
+		units += step
+		i += w
+	}
+	return i
+}
+
+@(private)
+_byte_to_utf16 :: proc(line: []u8, byte_col: int) -> int {
+	limit := clamp(byte_col, 0, len(line))
+	units := 0
+	i := 0
+	for i < limit {
+		r, w := utf8.decode_rune_in_bytes(line[i:])
+		if w <= 0 do break
+		units += 2 if r >= 0x10000 else 1
+		i += w
+	}
+	return units
+}
+
+@(private)
+_rope_utf16_pos :: proc(text: ^rope.Node, line, utf16_col: int) -> int {
+	ls := rope.line_start(text, line)
+	le := rope.line_end(text, line)
+	if utf16_col <= 0 || le <= ls do return ls
+	buf := make([]u8, le - ls, context.temp_allocator)
+	return ls + _utf16_to_byte(rope.read(text, ls, buf), utf16_col)
+}
+
+@(private)
 _rope_range :: proc(text: ^rope.Node, last_line, l0, c0, l1, c1: int) -> (int, int) {
 	a := clamp(l0, 0, last_line)
 	b := clamp(l1, a, last_line)
-	st := min(rope.line_start(text, a) + max(c0, 0), rope.line_end(text, a))
-	en := min(rope.line_start(text, b) + max(c1, 0), rope.line_end(text, b))
+	st := _rope_utf16_pos(text, a, c0)
+	en := _rope_utf16_pos(text, b, c1)
 	return st, max(st, en)
 }
 
@@ -1303,7 +1344,8 @@ _apply_file_on_disk :: proc(path: string, edits: []Text_Edit) -> string {
 	byte_pos :: proc(data: []u8, starts: []int, line, col: int) -> int {
 		l := clamp(line, 0, len(starts) - 1)
 		end := starts[l + 1] - 1 if l + 1 < len(starts) else len(data)
-		return min(starts[l] + max(col, 0), end)
+		if end > starts[l] && data[end - 1] == '\r' do end -= 1
+		return starts[l] + _utf16_to_byte(data[starts[l]:end], col)
 	}
 	raw := make([dynamic]Byte_Edit, 0, len(edits), context.temp_allocator)
 	for ed in edits {
@@ -1558,7 +1600,11 @@ _parse_content_length :: proc(header: string) -> int {
 @(private)
 _cursor_pos :: proc(d: ^editor.Document) -> (line, col: int) {
 	line = rope.line_of(d.text, d.view.cursor)
-	col = d.view.cursor - rope.line_start(d.text, line)
+	ls := rope.line_start(d.text, line)
+	byte_col := d.view.cursor - ls
+	if byte_col <= 0 do return line, 0
+	buf := make([]u8, byte_col, context.temp_allocator)
+	col = _byte_to_utf16(rope.read(d.text, ls, buf), byte_col)
 	return
 }
 

@@ -282,11 +282,17 @@ _route :: proc(e: ^Editor, key: keys.Key) {
 }
 
 // new_scratch opens or refreshes a virtual document with path, sets its text
-// to bytes, marks it unmodified, and shows it.
+// to bytes, marks it unmodified, and shows it. Returns nil if an existing
+// scratch document with path is currently being saved.
 new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, bytes: []u8) -> ^Document {
-	text := rope.from_bytes(&e.pool, bytes)
 	if path != "" {
 		for d in e.documents do if d.path == path {
+			if d.saving {
+				if source.forget != nil && state != nil do source.forget(state)
+				fail(e, "Still saving %s", path)
+				return nil
+			}
+			text := rope.from_bytes(&e.pool, bytes)
 			buffer.group_end(&d.buffer)
 			err := buffer.apply(&d.buffer, d.version, {{0, rope.length(d.text), text}})
 			assert(err == .None)
@@ -301,6 +307,7 @@ new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, byt
 			return d
 		}
 	}
+	text := rope.from_bytes(&e.pool, bytes)
 	d := _new_document(e, path, source, state, text)
 	show(e, d)
 	_fire_open(e, d)

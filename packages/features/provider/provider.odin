@@ -27,6 +27,7 @@ import "core:sync"
 import "core:sys/posix"
 import "tzt:disk"
 import "tzt:editor"
+import "tzt:jobs"
 import "tzt:rope"
 
 Provider :: struct {
@@ -139,6 +140,53 @@ _valid_scheme :: proc(s: string) -> bool {
 
 // :open expands {file}, {dir}, and {line} (1-based) and opens the resulting URI/path.
 @(private)
+Open_Expand_Job :: struct {
+	e:         ^editor.Editor,
+	tmpl:      string,
+	file_val:  string,
+	line_val:  string,
+	expanded:  string,
+	ticket:    u64,
+	cancelled: bool,
+}
+
+@(private)
+_expand_open_work :: proc(data: rawptr) {
+	job := (^Open_Expand_Job)(data)
+	if sync.atomic_load(&job.cancelled) do return
+	dir_val := ""
+	if job.file_val != "" && !strings.contains(job.file_val, "://") {
+		info: posix.stat_t
+		if posix.stat(disk.c_path(job.file_val), &info) == .OK && posix.S_ISDIR(info.st_mode) {
+			dir_val = job.file_val
+		} else {
+			dir_val = filepath.dir(job.file_val)
+		}
+	} else if cwd, err := os.get_working_directory(context.temp_allocator); err == nil {
+		dir_val = cwd
+	}
+	expanded, _ := strings.replace_all(job.tmpl, "{file}", job.file_val, context.temp_allocator)
+	expanded, _ = strings.replace_all(expanded, "{dir}", dir_val, context.temp_allocator)
+	expanded, _ = strings.replace_all(expanded, "{line}", job.line_val, context.temp_allocator)
+	job.expanded = strings.clone(expanded)
+}
+
+@(private)
+_expand_open_done :: proc(data: rawptr) {
+	job := (^Open_Expand_Job)(data)
+	e := job.e
+	defer {
+		delete(job.tmpl)
+		delete(job.file_val)
+		delete(job.line_val)
+		delete(job.expanded)
+		free(job)
+	}
+	if !editor.unhold(e, job.ticket) || sync.atomic_load(&job.cancelled) do return
+	editor.open(e, job.expanded)
+}
+
+@(private)
 _cmd_open :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
 	tmpl := strings.trim_space(arguments)
 	if tmpl == "" {
@@ -146,23 +194,20 @@ _cmd_open :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
 		return
 	}
 	file_val := e.current.path
-	dir_val := ""
-	if file_val != "" && !strings.contains(file_val, "://") {
-		info: posix.stat_t
-		if posix.stat(disk.c_path(file_val), &info) == .OK && posix.S_ISDIR(info.st_mode) {
-			dir_val = file_val
-		} else {
-			dir_val = filepath.dir(file_val)
-		}
-	} else if cwd, err := os.get_working_directory(context.temp_allocator); err == nil {
-		dir_val = cwd
-	}
 	line_val := fmt.tprintf("%d", rope.line_of(e.current.text, e.current.view.cursor) + 1)
-
-	expanded, _ := strings.replace_all(tmpl, "{file}", file_val, context.temp_allocator)
-	expanded, _ = strings.replace_all(expanded, "{dir}", dir_val, context.temp_allocator)
-	expanded, _ = strings.replace_all(expanded, "{line}", line_val, context.temp_allocator)
-	editor.open(e, expanded)
+	if !strings.contains(tmpl, "{dir}") {
+		expanded, _ := strings.replace_all(tmpl, "{file}", file_val, context.temp_allocator)
+		expanded, _ = strings.replace_all(expanded, "{line}", line_val, context.temp_allocator)
+		editor.open(e, expanded)
+		return
+	}
+	job := new(Open_Expand_Job)
+	job.e = e
+	job.tmpl = strings.clone(tmpl)
+	job.file_val = strings.clone(file_val)
+	job.line_val = strings.clone(line_val)
+	job.ticket = editor.hold(e, &job.cancelled)
+	jobs.start(&e.jobs, job, _expand_open_work, _expand_open_done)
 }
 
 @(private)
@@ -263,7 +308,12 @@ save :: proc(s: ^editor.Save) -> editor.Save_Status {
 		return .Failed
 	}
 	if len(save_res.stdout) > 0 {
-		body, msg := _apply_response(state, string(save_res.stdout))
+		next := new(State)
+		next.scheme = strings.clone(state.scheme)
+		next.cmdline = strings.clone(state.cmdline)
+		next.cwd = strings.clone(state.cwd)
+		body, msg := _apply_response(next, string(save_res.stdout))
+		s.state = next
 		s.fresh = rope.from_bytes(&s.pool, transmute([]u8)body)
 		s.renewed = true
 		s.message = msg if msg != "" else fmt.aprintf("%s: saved", state.scheme)
@@ -289,13 +339,9 @@ follow :: proc(raw: rawptr, _: string, line: string, line_number: int) -> editor
 		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' do digits += 1
 		if digits > 0 {
 			if n, ok := strconv.parse_int(rest[:digits], 10); ok && n >= 1 {
+				if strings.contains_any(cand, " \t") do return {}
 				full := cand if filepath.is_abs(cand) || strings.contains(cand, "://") else fmt.tprintf("%s/%s", strings.trim_suffix(state.cwd, "/"), cand)
-				if strings.contains(full, "://") {
-					return {path = full, line = n - 1}
-				}
-				if _, exists := disk.look(full); exists {
-					return {path = full, line = n - 1}
-				}
+				return {path = full, line = n - 1}
 			}
 		}
 	}

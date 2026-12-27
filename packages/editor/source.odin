@@ -365,7 +365,14 @@ _save_done :: proc(data: rawptr) {
 			if job.state != nil && job.source.forget != nil do job.source.forget(job.state)
 		}
 	} else if d.path != "" {
-		d.source_state = job.state
+		if job.state != d.source_state {
+			if job.status == .Saved {
+				if d.source.forget != nil && d.source_state != nil do d.source.forget(d.source_state)
+				d.source_state = job.state
+			} else if job.state != nil && job.source.forget != nil {
+				job.source.forget(job.state)
+			}
+		}
 	}
 	switch job.status {
 	case .Failed:

@@ -326,3 +326,35 @@ complete_paths :: proc(t: ^testing.T) {
 	testkit.press(&k, "/al\t")
 	testing.expect_value(t, string(k.e.prompt.text[:]), "al")
 }
+
+@(test)
+substitute_many_matches_and_sparse_matches :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	// 20,000 matches across 4,000 lines (5 per line) packed via rope.Builder.
+	line := "aa bb aa cc aa dd aa ee aa\n"
+	expected_line := "XX bb XX cc XX dd XX ee XX\n"
+	text := strings.repeat(line, 4000, context.temp_allocator)
+	expected := strings.repeat(expected_line, 4000, context.temp_allocator)
+
+	testkit.put(&k, text)
+	testkit.press(&k, ":%s/aa/XX/g\r")
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, k.e.message.text, "20000 substitutions on 4000 lines")
+	testing.expect_value(t, testkit.text(&k), expected)
+
+	testkit.press(&k, "u")
+	testing.expect_value(t, testkit.text(&k), text)
+
+	// Sparse matches separated by > 2 * LEAF_MAX unchanged bytes.
+	gap := strings.repeat("unchanged line content here\n", 400, context.temp_allocator)
+	sparse := fmt.tprintf("hit\n%shit\n", gap)
+	sparse_expected := fmt.tprintf("HIT\n%sHIT\n", gap)
+	testkit.put(&k, sparse)
+	testkit.press(&k, ":%s/hit/HIT/g\r")
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, k.e.message.text, "2 substitutions on 2 lines")
+	testing.expect_value(t, testkit.text(&k), sparse_expected)
+}

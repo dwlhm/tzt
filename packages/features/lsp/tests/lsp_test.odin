@@ -321,3 +321,93 @@ lsp_auto_start_from_config :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_suffix(testkit.row(&k, 0), "package main"), "notes leave the screen on stop")
 	testing.expect(t, strings.has_suffix(testkit.row(&k, 1), "bad_sym()"), "notes leave the screen on stop")
 }
+
+@(test)
+lsp_utf16_columns_on_non_ascii_and_emoji :: proc(t: ^testing.T) {
+	dir := testkit.scratch(t, "lsp-utf16")
+	defer testkit.discard(dir)
+
+	// Line 0: "café 🚀 foo()\n"
+	// UTF-16 indices: c(0) a(1) f(2) é(3) ' '(4) 🚀(5,6) ' '(7) f(8) o(9) o(10)
+	// So "foo" is UTF-16 [8, 11), while in UTF-8 bytes it is [11, 14).
+	utf16_lsp := `import json, sys
+def read_msg():
+    cl = 0
+    while True:
+        line = sys.stdin.buffer.readline()
+        if not line: return None
+        if line in (b"\r\n", b"\n"): break
+        if line.lower().startswith(b"content-length:"):
+            cl = int(line.split(b":", 1)[1].strip())
+    return json.loads(sys.stdin.buffer.read(cl))
+def send(obj):
+    raw = json.dumps(obj).encode("utf-8")
+    sys.stdout.buffer.write(f"Content-Length: {len(raw)}\r\n\r\n".encode("ascii") + raw)
+    sys.stdout.buffer.flush()
+other_uri = ""
+while True:
+    m = read_msg()
+    if m is None: break
+    mid = m.get("id")
+    meth = m.get("method", "")
+    if meth == "initialize":
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {}}})
+    elif meth == "textDocument/didOpen":
+        uri = m["params"]["textDocument"]["uri"]
+        send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
+            "uri": uri,
+            "diagnostics": [{"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 11}}, "severity": 2, "message": "ready"}],
+        }})
+    elif meth == "textDocument/formatting":
+        send({"jsonrpc": "2.0", "id": mid, "result": [
+            {"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 11}}, "newText": "bar"}
+        ]})
+    elif meth == "textDocument/rename":
+        uri = m["params"]["textDocument"]["uri"]
+        other_uri = uri.rsplit("/", 1)[0] + "/other.odin"
+        new_name = m["params"]["newName"]
+        pos = m["params"]["position"]
+        # Verify client sent UTF-16 column (8 for "bar" after "café 🚀 ").
+        tag = new_name if pos["character"] == 8 else f"WRONG_COL_{pos['character']}"
+        send({"jsonrpc": "2.0", "id": mid, "result": {"changes": {
+            uri: [{"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 11}}, "newText": tag}],
+            other_uri: [{"range": {"start": {"line": 0, "character": 8}, "end": {"line": 0, "character": 11}}, "newText": tag}],
+        }}})
+    elif meth == "shutdown":
+        send({"jsonrpc": "2.0", "id": mid, "result": None})
+    elif meth == "exit":
+        break
+`
+	testkit.write(t, dir, "utf16_lsp.py", utf16_lsp)
+	testkit.write(t, dir, "main.odin", "café 🚀 foo()\n")
+	testkit.write(t, dir, "other.odin", "café 🚀 foo()\n")
+
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	testkit.open(&k, fmt.tprintf("%s/main.odin", dir))
+	testkit.send(&k, fmt.tprintf(":lsp python3 %s/utf16_lsp.py\r", dir))
+	testing.expect(t, wait_until(&k, has_diag_layer), "LSP should become ready")
+
+	// Format replaces UTF-16 [8, 11) ("foo") with "bar" without corrupting é or 🚀.
+	testkit.send(&k, ":fmt\r")
+	testing.expect(t, wait_until(&k, proc(k: ^testkit.Kit) -> bool {
+		return testkit.text(k) == "café 🚀 bar()\n"
+	}), fmt.tprintf("got %q", testkit.text(&k)))
+
+	// Move cursor to 'b' of "bar" (byte offset 11, UTF-16 col 8) and multi-file rename.
+	editor.move(k.e.current, 11)
+	testkit.send(&k, ":lsp-rename baz\r")
+	testing.expect(t, wait_until(&k, proc(k: ^testkit.Kit) -> bool {
+		return k.e.current.path == "[rename]"
+	}), "rename opens [rename]")
+	testkit.send(&k, ":w\r")
+	for k.e.jobs.running > 0 && !k.e.consent.active do editor.collect(&k.e, wait = true)
+	testing.expect(t, k.e.consent.active)
+	testkit.send(&k, "y")
+	for k.e.current.saving do editor.collect(&k.e, wait = true)
+
+	testing.expect_value(t, testkit.content(dir, "other.odin"), "café 🚀 baz()\n")
+	testkit.send(&k, ":lsp-stop\r")
+}

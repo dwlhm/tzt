@@ -148,6 +148,19 @@ with tempfile.TemporaryDirectory() as name:
 
     t = Terminal([str(source)], env=env)
     t.settle()
+    t.send("iRECOVER_ME "); t.settle()
+    os.kill(t.process.pid, signal.SIGHUP)
+    check(t.end() == 1, "SIGHUP ends the process cleanly")
+    rec_files = list((dir / "state" / "tzt" / "recovery").glob("*.tzt"))
+    check(
+        len(rec_files) == 1
+        and (rec_files[0].stat().st_mode & 0o777) == 0o600
+        and "RECOVER_ME " in rec_files[0].read_text(),
+        "SIGHUP writes a 0600 recovery file for unsaved changes",
+    )
+
+    t = Terminal([str(source)], env=env)
+    t.settle()
     os.close(t.slave); os.close(t.master)
     try:
         ended = t.process.wait(3) is not None

@@ -210,6 +210,12 @@ _substitute :: proc(e: ^editor.Editor, spec: string, whole: bool) {
 	defer delete(nodes)
 	defer for n in nodes do rope.release(&e.pool, n)
 
+	b: rope.Builder
+	building := false
+	edit_start := 0
+	edit_end := 0
+	defer if building do rope.release(&e.pool, rope.builder_finish(&b))
+
 	count := 0
 	lines := 0
 	for line in first ..= last {
@@ -227,19 +233,58 @@ _substitute :: proc(e: ^editor.Editor, spec: string, whole: bool) {
 		matches := _matches(buf, sub, expression)
 		if len(matches) == 0 do continue
 		lines += 1
-		for m in matches {
-			node := rope.from_bytes(&e.pool, _expand(sub.replacement, buf[m[0]:m[1]]))
+
+		// Coalesce nearby matches into one packed rope.Builder edit, while
+		// splitting across large unchanged gaps so sparse matches don't copy
+		// megabytes of untouched text.
+		if building && start - edit_end > 2 * rope.LEAF_MAX {
+			node := rope.builder_finish(&b)
 			append(&nodes, node)
-			append(&edits, buffer.Edit{start + m[0], start + m[1], node})
+			append(&edits, buffer.Edit{edit_start, edit_end, node})
+			building = false
+		}
+		if !building {
+			rope.builder_init(&b, &e.pool)
+			building = true
+			edit_start = start
+		} else if start > edit_end {
+			_append_rope_range(&b, d.text, edit_end, start)
+		}
+
+		prev := 0
+		for m in matches {
+			if m[0] > prev do rope.builder_append(&b, buf[prev:m[0]])
+			rope.builder_append(&b, _expand(sub.replacement, buf[m[0]:m[1]]))
+			prev = m[1]
 			count += 1
 		}
+		if prev < len(buf) do rope.builder_append(&b, buf[prev:])
+		edit_end = end
 	}
 	if count == 0 {
 		editor.fail(e, "Pattern not found: %s", sub.pattern)
 		return
 	}
+	if building {
+		node := rope.builder_finish(&b)
+		building = false
+		append(&nodes, node)
+		append(&edits, buffer.Edit{edit_start, edit_end, node})
+	}
 	editor.change_all(e, edits[:], d.view.cursor)
 	editor.say(e, "%d substitutions on %d lines", count, lines)
+}
+
+@(private)
+_append_rope_range :: proc(b: ^rope.Builder, text: ^rope.Node, start, end: int) {
+	for at := start; at < end; {
+		chunk, chunk_start := rope.chunk_at(text, at)
+		if len(chunk) == 0 do break
+		from := at - chunk_start
+		take := min(len(chunk) - from, end - at)
+		rope.builder_append(b, chunk[from:from + take])
+		at += take
+	}
 }
 
 @(private)

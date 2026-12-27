@@ -370,7 +370,7 @@ close_document_while_job_in_flight :: proc(t: ^testing.T) {
 	sy := syntax.add(&e)
 	defer syntax.remove(sy)
 
-	big_under_limit := strings.repeat("package main\nvalue := 42 // comment\n", 20_000, context.temp_allocator)
+	big_under_limit := strings.repeat("package main\nvalue := 42 // comment\n", 3_000, context.temp_allocator)
 	bytes := transmute([]u8)big_under_limit
 	d := editor.new_scratch(&e, "in_flight.odin", {}, nil, bytes)
 	testing.expect(t, e.jobs.running > 0 || len(d.layers) >= 0)
@@ -378,4 +378,23 @@ close_document_while_job_in_flight :: proc(t: ^testing.T) {
 	// Close immediately while job may still be running.
 	testing.expect(t, editor.close_document(&e, d))
 	for e.jobs.running > 0 do editor.collect(&e, wait = true)
+}
+
+@(test)
+rapid_edits_cancel_stale_job_and_converge :: proc(t: ^testing.T) {
+	e: editor.Editor
+	editor.init(&e)
+	defer editor.destroy(&e)
+
+	sy := syntax.add(&e)
+	defer syntax.remove(sy)
+
+	body := strings.repeat("package main\nvalue := 42 // comment\n", 2_500, context.temp_allocator)
+	d := editor.new_scratch(&e, "rapid.odin", {}, nil, transmute([]u8)body)
+	for _ in 0 ..< 5 {
+		editor.insert(&e, 0, 0, "return 1\n")
+	}
+	for e.jobs.running > 0 do editor.collect(&e, wait = true)
+	layer, ok := find_layer(d, "syntax")
+	testing.expect(t, ok && layer.version == d.version)
 }

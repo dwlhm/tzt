@@ -13,6 +13,7 @@ import "tzt:features/git"
 import "tzt:features/lsp"
 import "tzt:features/project"
 import "tzt:features/provider"
+import "tzt:features/recovery"
 import "tzt:features/search"
 import "tzt:features/splits"
 import "tzt:features/syntax"
@@ -36,6 +37,7 @@ add :: proc(e: ^editor.Editor) -> All {
 	ex.add(e)
 	buffers.add(e)
 	project.add(e)
+	recovery.add(e)
 	splits.add(e)
 	v := vim.add(e)
 	l := lsp.add(e)
@@ -51,4 +53,8 @@ remove :: proc(a: All) {
 	vim.remove(a.vim)
 	search.remove(a.search)
 	provider.remove(a.provider)
+}
+
+recover :: proc(e: ^editor.Editor) -> int {
+	return recovery.save_modified(e)
 }
