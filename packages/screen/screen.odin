@@ -3,8 +3,6 @@ package screen
 // A grid of cells and the bytes that turn what the terminal shows into it.
 // Only cells that differ are written.
 
-import "core:fmt"
-import "core:mem"
 import "core:unicode/utf8"
 
 Attribute :: enum u8 {
@@ -47,6 +45,9 @@ Screen :: struct {
 	cursor:        Cursor,
 	shown_cursor:  Cursor,
 	next, shown:   []Cell,
+	changed:       []bool, // per row, whether next differs from shown; only valid while presenting
+	next_hash:     []u64,
+	shown_hash:    []u64,
 	unknown:       bool, // what the terminal shows is not known
 	out:           [dynamic]u8,
 }
@@ -54,15 +55,24 @@ Screen :: struct {
 destroy :: proc(s: ^Screen) {
 	delete(s.next)
 	delete(s.shown)
+	delete(s.changed)
+	delete(s.next_hash)
+	delete(s.shown_hash)
 	delete(s.out)
 }
 
 resize :: proc(s: ^Screen, rows, columns: int) {
 	delete(s.next)
 	delete(s.shown)
+	delete(s.changed)
+	delete(s.next_hash)
+	delete(s.shown_hash)
 	s.rows, s.columns = rows, columns
 	s.next = make([]Cell, rows * columns)
 	s.shown = make([]Cell, rows * columns)
+	s.changed = make([]bool, rows)
+	s.next_hash = make([]u64, rows)
+	s.shown_hash = make([]u64, rows)
 	s.unknown = true
 }
 
@@ -72,9 +82,15 @@ clear_next :: proc(s: ^Screen) {
 
 // fill blanks row from column to its end.
 fill :: proc(s: ^Screen, row, column: int, style: Style) {
-	blank := Cell{size = 1, cells = 1, style = style}
-	blank.text[0] = ' '
+	blank := _blank(style)
 	for &cell in s.next[row * s.columns + column:(row + 1) * s.columns] do cell = blank
+}
+
+@(private)
+_blank :: proc(style: Style) -> Cell {
+	cell := Cell{size = 1, cells = 1, style = style}
+	cell.text[0] = ' '
+	return cell
 }
 
 // put draws one cluster; what does not fit the row is left out.
@@ -95,13 +111,29 @@ put :: proc(s: ^Screen, row, column: int, text: string, cells: int, style: Style
 // present returns the bytes to write. They stay valid until the next call.
 present :: proc(s: ^Screen) -> []u8 {
 	clear(&s.out)
-	same := !s.unknown && s.cursor == s.shown_cursor
-	if same && mem.compare(mem.slice_to_bytes(s.next), mem.slice_to_bytes(s.shown)) == 0 do return nil
+	changes := 0
+	if !s.unknown {
+		for row in 0 ..< s.rows {
+			changed := !_same_row(s, row, row)
+			s.changed[row] = changed
+			changes += int(changed)
+		}
+		if changes == 0 && s.cursor == s.shown_cursor do return nil
+	}
 
 	append(&s.out, "\x1b[?2026h\x1b[?25l\x1b[0m")
-	if s.unknown do append(&s.out, "\x1b[2J")
+	scrolled := false
+	if s.unknown {
+		append(&s.out, "\x1b[2J")
+	} else if changes >= 2 {
+		scrolled = _scroll(s, changes)
+	}
 	style: Style
 	for row in 0 ..< s.rows {
+		if !s.unknown {
+			if !scrolled && !s.changed[row] do continue
+			if scrolled && s.next_hash[row] == s.shown_hash[row] && _same_row(s, row, row) do continue
+		}
 		// Where the terminal's cursor is; -1 when that is not certain.
 		pen := -1
 		for column in 0 ..< s.columns {
@@ -117,10 +149,19 @@ present :: proc(s: ^Screen) -> []u8 {
 			// Terminals disagree on the width of anything but ASCII.
 			pen = column + 1 if cell.size == 1 else -1
 		}
+		if !s.unknown {
+			copy(s.shown[row * s.columns:(row + 1) * s.columns], s.next[row * s.columns:(row + 1) * s.columns])
+			s.shown_hash[row] = s.next_hash[row] if changes >= 2 else _row_hash(s.shown[row * s.columns:(row + 1) * s.columns])
+		}
 	}
 	_move(s, s.cursor.row, s.cursor.column)
-	_write(s, "\x1b[%d q\x1b[?25h\x1b[?2026l", int(s.cursor.shape))
-	copy(s.shown, s.next)
+	append(&s.out, "\x1b[")
+	_append_int(&s.out, int(s.cursor.shape))
+	append(&s.out, " q\x1b[?25h\x1b[?2026l")
+	if s.unknown {
+		copy(s.shown, s.next)
+		for row in 0 ..< s.rows do s.shown_hash[row] = _row_hash(s.shown[row * s.columns:(row + 1) * s.columns])
+	}
 	s.shown_cursor = s.cursor
 	s.unknown = false
 	return s.out[:]
@@ -143,7 +184,11 @@ _write_over :: proc(s: ^Screen, row, pen, column: int, style: Style) -> bool {
 
 @(private)
 _move :: proc(s: ^Screen, row, column: int) {
-	_write(s, "\x1b[%d;%dH", row + 1, column + 1)
+	append(&s.out, "\x1b[")
+	_append_int(&s.out, row + 1)
+	append(&s.out, ';')
+	_append_int(&s.out, column + 1)
+	append(&s.out, 'H')
 }
 
 @(private)
@@ -154,13 +199,30 @@ _style :: proc(s: ^Screen, style: Style) {
 	if .Italic in style.attrs do append(&s.out, ";3")
 	if .Underline in style.attrs do append(&s.out, ";4")
 	if .Reverse in style.attrs do append(&s.out, ";7")
-	if style.fg != 0 do _write(s, ";38;5;%d", int(style.fg) - 1)
-	if style.bg != 0 do _write(s, ";48;5;%d", int(style.bg) - 1)
-	append(&s.out, "m")
+	if style.fg != 0 {
+		append(&s.out, ";38;5;")
+		_append_int(&s.out, int(style.fg) - 1)
+	}
+	if style.bg != 0 {
+		append(&s.out, ";48;5;")
+		_append_int(&s.out, int(style.bg) - 1)
+	}
+	append(&s.out, 'm')
 }
 
 @(private)
-_write :: proc(s: ^Screen, format: string, args: ..any) {
-	buf: [64]u8
-	append(&s.out, fmt.bprintf(buf[:], format, ..args))
+_append_int :: proc(out: ^[dynamic]u8, n: int) {
+	if n == 0 {
+		append(out, '0')
+		return
+	}
+	buf: [20]u8
+	i := len(buf)
+	v := n
+	for v > 0 {
+		i -= 1
+		buf[i] = u8('0' + v % 10)
+		v /= 10
+	}
+	append(out, ..buf[i:])
 }

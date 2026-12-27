@@ -1,7 +1,6 @@
 package screen_tests
 
 import "core:math/rand"
-import "core:strconv"
 import "core:strings"
 import "core:testing"
 import "tzt:screen"
@@ -11,50 +10,15 @@ ROWS :: 6
 @(private = "file")
 COLUMNS :: 17
 
-// Terminal does what present's bytes say, and knows nothing else.
+// move_rows shifts some rows of what is to be shown, as scrolling a window does.
 @(private = "file")
-Terminal :: struct {
-	cells:       [ROWS][COLUMNS]string,
-	row, column: int,
-}
-
-@(private = "file")
-receive :: proc(t: ^testing.T, term: ^Terminal, bytes: string) {
-	rest := bytes
-	for len(rest) > 0 {
-		if strings.has_prefix(rest, "\x1b[") {
-			end := 2
-			for rest[end] < '@' || rest[end] > '~' do end += 1
-			numbers := rest[2:end]
-			switch rest[end] {
-			case 'H':
-				row, _, column := strings.partition(numbers, ";")
-				term.row, _ = strconv.parse_int(row)
-				term.column, _ = strconv.parse_int(column)
-				term.row -= 1
-				term.column -= 1
-			case 'J':
-				for &row in term.cells do for &cell in row do cell = " "
-			case 'm', 'h', 'l', 'q':
-			case:
-				testing.expectf(t, false, "unknown sequence %q", rest[:end + 1])
-			}
-			rest = rest[end + 1:]
-			continue
-		}
-		text, width := rest[:1], 1
-		if strings.has_prefix(rest, "漢") do text, width = rest[:len("漢")], 2
-		// Writing on half of a wide character destroys the other half.
-		for i in 0 ..< width {
-			at := term.column + i
-			if term.cells[term.row][at] == "" do term.cells[term.row][at - 1] = " "
-			if at + 1 < COLUMNS && term.cells[term.row][at + 1] == "" do term.cells[term.row][at + 1] = " "
-		}
-		term.cells[term.row][term.column] = strings.clone(text, context.temp_allocator)
-		if width == 2 do term.cells[term.row][term.column + 1] = ""
-		term.column += width
-		rest = rest[len(text):]
-	}
+move_rows :: proc(s: ^screen.Screen) {
+	top := rand.int_max(ROWS - 1)
+	bottom := top + 1 + rand.int_max(ROWS - top - 1)
+	distance := (1 + rand.int_max(bottom - top)) * COLUMNS
+	region := s.next[top * COLUMNS:(bottom + 1) * COLUMNS]
+	if rand.int_max(2) == 0 do copy(region, region[distance:])
+	else do copy(region[distance:], region)
 }
 
 @(test)
@@ -62,31 +26,31 @@ the_terminal_ends_up_with_the_wanted_cells :: proc(t: ^testing.T) {
 	s: screen.Screen
 	defer screen.destroy(&s)
 	screen.resize(&s, ROWS, COLUMNS)
-	term: Terminal
+	term := new_terminal(ROWS, COLUMNS)
 	for round in 0 ..< 3000 {
-		if round % 5 == 0 do screen.clear_next(&s)
-		for _ in 0 ..< rand.int_max(8) {
+		moves := round % 3 == 1
+		if moves do move_rows(&s)
+		else if round % 5 == 0 do screen.clear_next(&s)
+		for _ in 0 ..< rand.int_max(2 if moves else 8) {
 			row, column := rand.int_max(ROWS), rand.int_max(COLUMNS)
 			// Drawing always goes left to right, so clean up behind it.
-			screen.fill(&s, row, 0, {})
+			screen.fill(&s, row, 0, {bg = screen.Color(rand.int_max(3))})
 			for column < COLUMNS {
 				wide := rand.int_max(4) == 0
-				screen.put(&s, row, column, "漢" if wide else "x", 2 if wide else 1, {fg = screen.Color(rand.int_max(3))})
+				style := screen.Style{fg = screen.Color(rand.int_max(3)), bg = screen.Color(rand.int_max(3))}
+				screen.put(&s, row, column, "漢" if wide else "x", 2 if wide else 1, style)
 				column += (2 if wide else 1) + rand.int_max(3)
 			}
 		}
 		s.cursor = {rand.int_max(ROWS), rand.int_max(COLUMNS), .Block}
 		receive(t, &term, string(screen.present(&s)))
-		for row in 0 ..< ROWS do for column in 0 ..< COLUMNS {
-			cell := s.next[row * COLUMNS + column]
-			if term.cells[row][column] != string(cell.text[:cell.size]) {
-				testing.expectf(t, false, "round %d, row %d, column %d: %q instead of %q", round, row, column, term.cells[row][column], string(cell.text[:cell.size]))
-				return
-			}
+		if !expect_shown(t, &term, &s) {
+			testing.expectf(t, false, "in round %d", round)
+			return
 		}
-		testing.expect(t, term.row == s.cursor.row && term.column == s.cursor.column)
 		testing.expect(t, screen.present(&s) == nil, "an unchanged screen costs nothing")
 	}
+	testing.expectf(t, term.ups > 20 && term.downs > 20, "scrolls in both directions are part of this: %d up, %d down", term.ups, term.downs)
 }
 
 @(test)

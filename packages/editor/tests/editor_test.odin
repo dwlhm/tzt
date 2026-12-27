@@ -493,6 +493,54 @@ document_lifecycle_hooks :: proc(t: ^testing.T) {
 }
 
 @(test)
+view_hook_sees_what_each_pane_draws :: proc(t: ^testing.T) {
+	View_Log :: struct {
+		tops:  [4]int,
+		count: int,
+	}
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+	editor.insert(&e, 0, 0, strings.repeat("line\n", 1000, context.temp_allocator))
+	d := e.current
+	editor.move(d, 0)
+
+	log: View_Log
+	editor.add_hook(&e, {}) // without on_view
+	editor.add_hook(&e, {
+		on_view = proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
+			l := (^View_Log)(data)
+			if l.count < len(l.tops) do l.tops[l.count] = d.view.top
+			l.count += 1
+			d.view = {} // must not reach the pane
+		},
+		data = &log,
+	})
+	editor.draw(&e)
+	testing.expect_value(t, log.count, 1)
+	testing.expect_value(t, log.tops[0], 0)
+
+	// After a jump the hook sees where the view went, not where it was.
+	log = {}
+	editor.move(d, rope.length(d.text))
+	editor.draw(&e)
+	testing.expect_value(t, log.count, 1)
+	testing.expect(t, log.tops[0] > 0)
+	testing.expect_value(t, d.view.top, log.tops[0])
+	testing.expect_value(t, d.view.cursor, rope.length(d.text))
+
+	// Two panes on one document: each is announced with its own view.
+	editor.split(&e, vertical = true)
+	editor.move(d, 0)
+	log = {}
+	editor.draw(&e)
+	testing.expect_value(t, log.count, 2)
+	testing.expect(t, log.tops[0] > 0, "the pane left behind stays at the end")
+	testing.expect_value(t, log.tops[1], 0)
+	testing.expect_value(t, d.view.top, 0)
+}
+
+@(test)
 uri_source_parent_and_follow_line :: proc(t: ^testing.T) {
 	e: editor.Editor
 	start(&e)

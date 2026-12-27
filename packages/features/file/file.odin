@@ -14,6 +14,9 @@ import "tzt:layout"
 import "tzt:rope"
 
 @(private)
+READ_SIZE :: 64 * 1024
+
+@(private)
 State :: struct {
 	exists:         bool,
 	identity:       disk.Identity,
@@ -53,28 +56,43 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 		out.message = fmt.aprintf("%s: not a regular file", path)
 		return .Failed
 	}
-	bytes := make([dynamic]u8, 0, int(info.st_size) + 1)
-	defer delete(bytes)
-	for {
-		if len(bytes) == cap(bytes) do reserve(&bytes, 2 * cap(bytes))
-		room := cap(bytes) - len(bytes)
-		got := posix.read(fd, raw_data(bytes)[len(bytes):], uint(room))
-		if got == 0 do break
-		if got < 0 {
-			if posix.errno() == .EINTR do continue
-			out.message = disk.problem(filepath.base(path))
-			return .Failed
-		}
-		non_zero_resize(&bytes, len(bytes) + got) // resize would clear what was read
+	text, ok := _read(fd, &out.pool)
+	if !ok {
+		out.message = disk.problem(filepath.base(path))
+		return .Failed
 	}
-	out.text = rope.from_bytes(&out.pool, bytes[:])
-	out.state = new_clone(State {
-		exists = true,
-		identity = disk.identity(info),
-		no_final_break = len(bytes) > 0 && bytes[len(bytes) - 1] != '\n',
-	})
+	out.text = text
+	out.state = new_clone(State{exists = true, identity = disk.identity(info), no_final_break = _lacks_final_break(text)})
 	out.message = _summary(path, out.text)
 	return .Loaded
+}
+
+// _read returns everything from fd to its end. It goes into the rope piece by
+// piece, so a large file is never in memory twice. On failure errno tells why.
+@(private)
+_read :: proc(fd: posix.FD, pool: ^rope.Pool) -> (text: ^rope.Node, ok: bool) {
+	piece := make([]u8, READ_SIZE)
+	defer delete(piece)
+	b: rope.Builder
+	rope.builder_init(&b, pool)
+	for {
+		got := posix.read(fd, raw_data(piece), len(piece))
+		if got == 0 do return rope.builder_finish(&b), true
+		if got < 0 {
+			problem := posix.errno()
+			if problem == .EINTR do continue
+			rope.release(pool, rope.builder_finish(&b))
+			posix.errno(problem)
+			return nil, false
+		}
+		rope.builder_append(&b, piece[:got])
+	}
+}
+
+@(private)
+_lacks_final_break :: proc(text: ^rope.Node) -> bool {
+	last, _ := rope.chunk_at(text, rope.length(text) - 1)
+	return len(last) > 0 && last[len(last) - 1] != '\n'
 }
 
 @(private)
@@ -152,9 +170,8 @@ _replace :: proc(s: ^editor.Save, state: ^State, path: string, exists: bool, inf
 		if !_write(fd, chunk[at - start:]) do return disk.problem(filepath.base(path))
 		at = start + len(chunk)
 	}
-	if size > 0 && !state.no_final_break {
-		last, _ := rope.chunk_at(s.text, size - 1)
-		if last[len(last) - 1] != '\n' && !_write(fd, {'\n'}) do return disk.problem(filepath.base(path))
+	if !state.no_final_break && _lacks_final_break(s.text) {
+		if !_write(fd, {'\n'}) do return disk.problem(filepath.base(path))
 	}
 	if !disk.sync(fd) do return disk.problem(filepath.base(path))
 	if posix.rename(c_temporary, disk.c_path(path)) != 0 do return disk.problem(filepath.base(path))

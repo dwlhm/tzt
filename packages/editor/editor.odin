@@ -74,6 +74,9 @@ Hook :: struct {
 	on_change: proc(e: ^Editor, data: rawptr, d: ^Document),
 	on_save:   proc(e: ^Editor, data: rawptr, d: ^Document),
 	on_close:  proc(e: ^Editor, data: rawptr, d: ^Document),
+	// Before a pane draws d, with d.view as that pane shows it. It runs in
+	// every frame, so it must be fast; changes to d.view are dropped.
+	on_view:   proc(e: ^Editor, data: rawptr, d: ^Document),
 	data:      rawptr,
 }
 
@@ -194,6 +197,18 @@ _fire_save :: proc(e: ^Editor, d: ^Document) {
 @(private)
 _fire_close :: proc(e: ^Editor, d: ^Document) {
 	for hook in e.hooks do if hook.on_close != nil do hook.on_close(e, hook.data, d)
+}
+
+// _fire_view lends d the view of the pane about to be drawn: panes that show
+// the same document each have their own.
+@(private)
+_fire_view :: proc(e: ^Editor, d: ^Document, view: View) {
+	own := d.view
+	defer d.view = own
+	for hook in e.hooks do if hook.on_view != nil {
+		d.view = view
+		hook.on_view(e, hook.data, d)
+	}
 }
 
 show :: proc(e: ^Editor, d: ^Document) {

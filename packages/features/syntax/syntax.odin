@@ -1,6 +1,9 @@
 package syntax
 
-// Asynchronous syntax highlighting via kernel document lifecycle hooks.
+// Syntax highlighting via kernel document hooks. Files up to MAX_FILE_BYTES are
+// highlighted whole by a job. Larger ones get only a window around the view,
+// when it is drawn. A window does not know what came before it, so one that
+// starts inside a multi-line comment or string is styled as if it were code.
 
 import "core:path/filepath"
 import "core:strings"
@@ -10,6 +13,19 @@ import "tzt:jobs"
 import "tzt:rope"
 
 MAX_FILE_BYTES :: 1 * 1024 * 1024
+
+// The window around the top of the view, before it is widened to whole lines.
+// An edit highlights it again within the frame, so its size is time per key.
+WINDOW_BEFORE :: 8 * 1024
+WINDOW_AFTER :: 16 * 1024
+// A window is widened by at most this much at each end; in longer lines it
+// starts or ends inside the line.
+WINDOW_SNAP :: 4 * 1024
+WINDOW_MAX :: WINDOW_BEFORE + WINDOW_AFTER + 2 * WINDOW_SNAP
+// The top must stay this far inside the window. After it, there must be room
+// for everything the screen shows.
+MARGIN_BEFORE :: 4 * 1024
+MARGIN_AFTER :: 12 * 1024
 
 Lang :: enum {
 	None,
@@ -30,6 +46,14 @@ Syntax :: struct {
 	next_id:     u64,
 	active_jobs: int,
 	removed:     bool,
+	spans:       [dynamic]editor.Span, // reused for every window
+}
+
+// Window is the part [start, end) of a large document that has spans.
+@(private)
+Window :: struct {
+	start, end: int, // end 0: there is none
+	version:    u64,
 }
 
 @(private)
@@ -39,6 +63,7 @@ Doc_State :: struct {
 	in_flight:   bool,
 	pending:     bool,
 	current_job: ^Syntax_Job,
+	window:      Window,
 }
 
 @(private)
@@ -132,12 +157,14 @@ SPECS := [Lang]Lang_Spec{
 }
 
 add :: proc(e: ^editor.Editor) -> ^Syntax {
+	for spec in SPECS do assert(_is_sorted(spec.keywords) && _is_sorted(spec.types), "syntax: words are not sorted")
 	s := new(Syntax)
 	s.e = e
 	editor.add_hook(e, {
 		on_open   = _on_open_or_change,
 		on_change = _on_open_or_change,
 		on_close  = _on_close,
+		on_view   = _on_view,
 		data      = s,
 	})
 	return s
@@ -151,6 +178,7 @@ remove :: proc(s: ^Syntax) {
 	}
 	for s.active_jobs > 0 do editor.collect(s.e, wait = true)
 	delete(s.docs)
+	delete(s.spans)
 	free(s)
 }
 
@@ -286,14 +314,6 @@ _on_open_or_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document)
 		editor.clear_spans(d, "syntax")
 		return
 	}
-	if rope.length(d.text) > MAX_FILE_BYTES {
-		if st, ok := &s.docs[d]; ok {
-			st.pending = false
-			if st.current_job != nil do sync.atomic_store(&st.current_job.cancelled, true)
-		}
-		editor.clear_spans(d, "syntax")
-		return
-	}
 	state, exists := &s.docs[d]
 	if !exists {
 		s.next_id += 1
@@ -302,11 +322,65 @@ _on_open_or_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document)
 	} else {
 		state.lang = lang
 	}
+	if rope.length(d.text) > MAX_FILE_BYTES {
+		state.pending = false
+		if state.current_job != nil do sync.atomic_store(&state.current_job.cancelled, true)
+		// Free the spans of the whole file. Those of a window are few, and
+		// _on_view replaces them.
+		if state.window.end == 0 do editor.clear_spans(d, "syntax")
+		return
+	}
+	state.window = {}
 	if state.in_flight {
 		state.pending = true
 		return
 	}
 	_schedule(s, d, state)
+}
+
+// _on_view highlights what a large document shows, unless its window still
+// covers that.
+@(private)
+_on_view :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
+	s := (^Syntax)(data)
+	size := rope.length(d.text)
+	if s.removed || size <= MAX_FILE_BYTES do return
+	state, ok := &s.docs[d]
+	if !ok do return
+	top := clamp(d.view.top, 0, size)
+	if state.window.version == d.version && _covers(state.window, top, size) do return
+
+	start, end := _window_around(d.text, top)
+	buf: [WINDOW_MAX]u8 = ---
+	clear(&s.spans)
+	tokenize(rope.read(d.text, start, buf[:end - start]), state.lang, e.theme, &s.spans)
+	for &span in s.spans {
+		span.start += start
+		span.end += start
+	}
+	editor.set_spans(d, "syntax", d.version, s.spans[:])
+	state.window = {start, end, d.version}
+}
+
+@(private)
+_covers :: proc(w: Window, top, size: int) -> bool {
+	if w.end == 0 do return false
+	before := w.start == 0 || top >= w.start + MARGIN_BEFORE
+	after := w.end == size || top + MARGIN_AFTER <= w.end
+	return before && after
+}
+
+// _window_around returns the window for a view that starts at top. It holds
+// at most WINDOW_MAX bytes.
+@(private)
+_window_around :: proc(text: ^rope.Node, top: int) -> (start, end: int) {
+	start = max(top - WINDOW_BEFORE, 0)
+	end = min(top + WINDOW_AFTER, rope.length(text))
+	line_start := rope.line_start(text, rope.line_of(text, start))
+	line_end := rope.line_end(text, rope.line_of(text, end))
+	if start - line_start <= WINDOW_SNAP do start = line_start
+	if line_end - end <= WINDOW_SNAP do end = line_end
+	return
 }
 
 @(private)
@@ -367,11 +441,7 @@ _done :: proc(data: rawptr) {
 	}
 	if state.pending {
 		state.pending = false
-		if rope.length(job.doc.text) <= MAX_FILE_BYTES {
-			_schedule(s, job.doc, state)
-		} else {
-			editor.clear_spans(job.doc, "syntax")
-		}
+		if rope.length(job.doc.text) <= MAX_FILE_BYTES do _schedule(s, job.doc, state)
 	}
 }
 
@@ -488,21 +558,36 @@ _is_ident_cont :: proc(c: u8) -> bool {
 	return _is_ident_start(c) || (c >= '0' && c <= '9')
 }
 
+// _has_word finds word in list, whose words are sorted by their bytes and
+// separated by one space.
 @(private)
 _has_word :: proc(list, word: string) -> bool {
-	if len(list) == 0 || len(word) == 0 do return false
-	at := 0
-	for at <= len(list) - len(word) {
-		idx := strings.index(list[at:], word)
-		if idx < 0 do return false
-		pos := at + idx
-		left_ok := pos == 0 || list[pos - 1] == ' '
-		right_pos := pos + len(word)
-		right_ok := right_pos == len(list) || list[right_pos] == ' '
-		if left_ok && right_ok do return true
-		at = pos + 1
+	lo, hi := 0, len(list)
+	for lo < hi {
+		start := lo + (hi - lo) / 2
+		for start > lo && list[start - 1] != ' ' do start -= 1
+		end := start
+		for end < hi && list[end] != ' ' do end += 1
+		switch strings.compare(word, list[start:end]) {
+		case 0:
+			return true
+		case -1:
+			hi = max(start - 1, lo)
+		case:
+			lo = end + 1
+		}
 	}
 	return false
+}
+
+@(private)
+_is_sorted :: proc(list: string) -> bool {
+	rest, previous := list, ""
+	for word in strings.split_iterator(&rest, " ") {
+		if word <= previous do return false
+		previous = word
+	}
+	return true
 }
 
 @(private)

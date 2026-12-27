@@ -143,6 +143,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	height := rect.rows
 	if height <= 0 do return
 	_reveal(f, view, height)
+	if d != nil do _fire_view(e, d, view^)
 	cursor_pos := min(view.cursor, rope.length(f.text))
 	cursor_line := rope.line_of(f.text, cursor_pos)
 	r := glyph.Reader{text = f.text}
@@ -161,16 +162,18 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	text_col := rect.col + left
 	max_col := rect.col + rect.cols
 	start := view.top
+	line := rope.line_of(f.text, start)
+	last_ln := layout.last_line(f.text)
+	line_text_start := layout.text_start(f, line)
 	for row_idx in 0 ..< height {
 		screen_row := rect.row + row_idx
-		line := rope.line_of(f.text, start)
-		if left > 0 && start == layout.text_start(f, line) {
+		if left > 0 && start == line_text_start {
 			buf: [32]u8
 			_draw_line(e, screen_row, rect.col, e.gutter.label(line, cursor_line, buf[:]), e.theme.gutter, text_col)
 		}
 		end, last := layout.row_end(f, start)
 		column := _draw_row(e, &r, view, screen_row, text_col, max_col, start, end, active_layers[:active_count])
-		if is_active && view.cursor >= start && (view.cursor < end || last && view.cursor <= rope.line_end(f.text, line)) {
+		if is_active && view.cursor >= start && (view.cursor < end || last && view.cursor <= end) {
 			at := layout.row_column(f, start, view.cursor)
 			e.display.cursor.row = screen_row
 			e.display.cursor.column = min(text_col + at, max_col - 1)
@@ -179,9 +182,19 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 			screen.put(&e.display, screen_row, text_col + column, " ", 1, e.theme.selection)
 		}
 		if last && d != nil do _draw_notes(e, d, line, screen_row, text_col + column, max_col)
-		below, ok := layout.row_below(f, start)
-		if !ok do break
-		start = below
+		if !last {
+			start = end
+		} else {
+			if line >= last_ln do break
+			line += 1
+			if f.margin == nil {
+				start = end + 1
+				line_text_start = start
+			} else {
+				line_text_start = layout.text_start(f, line)
+				start = line_text_start
+			}
+		}
 	}
 }
 

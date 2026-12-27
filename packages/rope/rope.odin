@@ -8,9 +8,16 @@ package rope
 // the pool are not atomic: one thread owns a pool and every tree in it.
 // Another thread may read a tree while the owner keeps a reference to it.
 
+import "base:intrinsics"
 import "core:mem"
+import "core:simd"
 
-LEAF_MAX :: 1024
+// A leaf is 4080 bytes, not 4096: Odin's heap allocator asks malloc for 15
+// bytes more than the size (padding and a pointer to the block), and macOS
+// would round 4111 up to 4608.
+LEAF_MAX :: 4080 - size_of(Node)
+
+#assert(size_of(Leaf) == 4080)
 
 Node :: struct {
 	refs:      int,
@@ -56,6 +63,58 @@ from_bytes :: proc(p: ^Pool, text: []u8) -> ^Node {
 	leaves := (len(text) + LEAF_MAX - 1) / LEAF_MAX
 	at := min(leaves / 2 * LEAF_MAX, len(text))
 	return _inner(p, from_bytes(p, text[:at]), from_bytes(p, text[at:]))
+}
+
+// Builder makes a tree out of text that arrives in pieces of any size. It
+// owns what was appended until builder_finish.
+Builder :: struct {
+	pool:  ^Pool,
+	leaf:  ^Node, // being filled; its newlines are not counted yet
+	// Full trees over 2^i leaves each, the earlier text in the larger ones.
+	trees: [64]^Node,
+}
+
+builder_init :: proc(b: ^Builder, p: ^Pool) {
+	b^ = {pool = p}
+}
+
+// builder_append adds a copy of text at the end.
+builder_append :: proc(b: ^Builder, text: []u8) {
+	for rest := text; len(rest) > 0; {
+		if b.leaf == nil do b.leaf = _leaf(b.pool)
+		leaf := (^Leaf)(b.leaf)
+		added := copy(leaf.data[leaf.bytes:], rest)
+		leaf.bytes += added
+		rest = rest[added:]
+		if leaf.bytes < LEAF_MAX do return
+
+		full := _take_leaf(b)
+		i := 0
+		for ; b.trees[i] != nil; i += 1 {
+			full = _inner(b.pool, b.trees[i], full)
+			b.trees[i] = nil
+		}
+		b.trees[i] = full
+	}
+}
+
+// builder_finish returns the tree, nil for the empty text, and leaves the
+// builder empty.
+builder_finish :: proc(b: ^Builder) -> ^Node {
+	root := _take_leaf(b)
+	for &tree in b.trees {
+		root = _join(b.pool, tree, root)
+		tree = nil
+	}
+	return root
+}
+
+@(private)
+_take_leaf :: proc(b: ^Builder) -> ^Node {
+	leaf := b.leaf
+	b.leaf = nil
+	if leaf != nil do leaf.newlines = _count_newlines(_bytes(leaf))
+	return leaf
 }
 
 retain :: proc(n: ^Node) -> ^Node {
@@ -152,12 +211,7 @@ line_start :: proc(n: ^Node, line: int) -> int {
 			node = in_.right
 		}
 	}
-	for b, i in _bytes(node) {
-		if b != '\n' do continue
-		want -= 1
-		if want == 0 do return base + i + 1
-	}
-	unreachable()
+	return base + _nth_newline(_bytes(node), want) + 1
 }
 
 // line_of returns the line that holds offset.
@@ -191,8 +245,52 @@ _bytes :: proc(n: ^Node) -> []u8 {
 }
 
 @(private)
+_nth_newline :: proc(b: []u8, want: int) -> int {
+	want := want
+	nl: #simd[16]u8 = '\n'
+	one: #simd[16]u8 = 1
+	i := 0
+	for i + 16 <= len(b) {
+		v := intrinsics.unaligned_load((^#simd[16]u8)(&b[i]))
+		c := int(simd.reduce_add_ordered(simd.lanes_eq(v, nl) & one))
+		if c < want {
+			want -= c
+			i += 16
+			continue
+		}
+		for k in 0 ..< 16 {
+			if b[i + k] == '\n' {
+				want -= 1
+				if want == 0 do return i + k
+			}
+		}
+		unreachable()
+	}
+	for ; i < len(b); i += 1 {
+		if b[i] == '\n' {
+			want -= 1
+			if want == 0 do return i
+		}
+	}
+	unreachable()
+}
+
+@(private)
 _count_newlines :: proc(b: []u8) -> (count: int) {
-	for c in b do count += int(c == '\n')
+	nl: #simd[16]u8 = '\n'
+	i := 0
+	for i + 16 <= len(b) {
+		// Up to 255 iterations fit in u8 lanes without overflow.
+		end := min(i + 255 * 16, len(b) - 15)
+		acc: #simd[16]u8
+		for i < end {
+			v := intrinsics.unaligned_load((^#simd[16]u8)(&b[i]))
+			acc -= simd.lanes_eq(v, nl)
+			i += 16
+		}
+		for lane in simd.to_array(acc) do count += int(lane)
+	}
+	for ; i < len(b); i += 1 do count += int(b[i] == '\n')
 	return
 }
 

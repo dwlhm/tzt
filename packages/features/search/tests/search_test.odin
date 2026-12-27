@@ -217,3 +217,141 @@ search_expression_on_a_thread :: proc(t: ^testing.T) {
 	testing.expect(t, len(layer.spans) > 0 && len(layer.spans) <= 500)
 	for span in layer.spans do testing.expect_value(t, text[span.start:span.end], "needle")
 }
+
+@(private = "file")
+FILLER :: "some other words\n"
+
+// far_apart has a needle at 0, one a line later, and one at the end, with size
+// bytes or more between the last two.
+@(private = "file")
+far_apart :: proc(size: int) -> (text: string, last: int) {
+	filler := strings.repeat(FILLER, size / len(FILLER) + 1, context.temp_allocator)
+	text = strings.concatenate({"needle1\nneedle2\n", filler, "needle3\n"}, context.temp_allocator)
+	return text, len(text) - len("needle3\n")
+}
+
+// expect_sent sends keys without waiting for jobs, checks whether they needed
+// one, and where the cursor is in the end.
+@(private = "file")
+expect_sent :: proc(t: ^testing.T, k: ^testkit.Kit, keys: string, on_thread: bool, cursor: int, loc := #caller_location) {
+	testkit.send(k, keys)
+	testing.expect_value(t, k.e.jobs.running > 0, on_thread, loc = loc)
+	testing.expect_value(t, k.e.hold.active, on_thread, loc = loc)
+	testkit.press(k, "")
+	testing.expect_value(t, k.e.current.view.cursor, cursor, loc = loc)
+}
+
+@(test)
+search_near_the_cursor_needs_no_thread :: proc(t: ^testing.T) {
+	text, last := far_apart(600_000)
+	for pattern in ([]string{"/needle\r", `/needle\d` + "\r"}) {
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.put(&k, text)
+
+		expect_sent(t, &k, pattern, false, 8)
+		expect_sent(t, &k, "N", false, 0)
+		expect_sent(t, &k, "n", false, 8)
+		expect_sent(t, &k, "n", true, last)
+		// Around the end of the text.
+		expect_sent(t, &k, "n", false, 0)
+		testing.expect(t, strings.has_suffix(k.e.message.text, "(wrapped)"))
+		expect_sent(t, &k, "N", false, last)
+		testing.expect(t, strings.has_suffix(k.e.message.text, "(wrapped)"))
+		expect_sent(t, &k, "N", true, 8)
+	}
+}
+
+@(test)
+search_far_away_can_be_cancelled :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	text, _ := far_apart(600_000)
+	testkit.put(&k, text)
+
+	expect_sent(t, &k, "/needle\r", false, 8)
+	testkit.send(&k, "n")
+	testing.expect(t, k.e.hold.active)
+	testkit.press(&k, "\x1b")
+	testing.expect_value(t, k.e.current.view.cursor, 8)
+	testing.expect_value(t, k.e.message.text, "Cancelled")
+	expect_sent(t, &k, "/nowhere\r", true, 8)
+	testing.expect(t, k.e.message.error)
+}
+
+@(test)
+search_large_expression_gets_a_thread_sooner :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	text, last := far_apart(6_000)
+	testkit.put(&k, text)
+
+	expect_sent(t, &k, "/needle3|zzz\r", false, last)
+	expect_sent(t, &k, "gg/needle3|(a|b|c){400}\r", true, last)
+}
+
+// mark replaces the highlights by a single one, which stays for as long as they
+// are not collected again.
+@(private = "file")
+mark :: proc(k: ^testkit.Kit) {
+	d := k.e.current
+	editor.set_spans(d, "search", d.version, {{0, 1, k.e.theme.match}})
+}
+
+@(private = "file")
+expect_collected :: proc(t: ^testing.T, k: ^testkit.Kit, keys: string, again: bool, loc := #caller_location) {
+	mark(k)
+	testkit.press(k, keys)
+	layer, ok := find_layer(k.e.current, "search")
+	if !testing.expect(t, ok, loc = loc) do return
+	testing.expect_value(t, len(layer.spans) != 1, again, loc = loc)
+	testing.expect_value(t, layer.version, k.e.current.version, loc = loc)
+}
+
+@(test)
+search_highlights_are_kept_until_they_are_wrong :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	testkit.put(&k, "foo bar\nfoo bar\nfoo bar\n")
+
+	testkit.press(&k, "/foo\r")
+	expect_collected(t, &k, "n", false)
+	expect_collected(t, &k, "N", false)
+	expect_collected(t, &k, "/bar\r", true)
+	expect_collected(t, &k, "n", false)
+	testkit.press(&k, "gg/foo\r")
+	expect_collected(t, &k, "~n", true) // the text has changed
+	testkit.press(&k, ":nohl\rn")
+	_, shown := find_layer(k.e.current, "search")
+	testing.expect(t, shown, "n highlights again after :nohl")
+	k.e.theme.match.fg = 5
+	expect_collected(t, &k, "n", true)
+}
+
+// Whatever was kept, every match around the cursor is highlighted.
+@(test)
+search_highlights_follow_the_cursor :: proc(t: ^testing.T) {
+	NEAR :: 2 * 1024
+	text := strings.repeat("needle and some more words here\n", 10_000, context.temp_allocator)
+	for pattern in ([]string{"/needle\r", "/ne+dle\r"}) {
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.put(&k, text)
+		testkit.press(&k, pattern)
+		for i in 0 ..< 900 {
+			testkit.press(&k, "n" if i < 600 else "N")
+			at := k.e.current.view.cursor
+			layer, ok := find_layer(k.e.current, "search")
+			if !testing.expect(t, ok) do return
+			near := 0
+			for span in layer.spans do near += int(abs(span.start - at) < NEAR)
+			first, stop := max(at - NEAR + 32, 0) / 32, (at + NEAR + 31) / 32
+			if !testing.expect_value(t, near, stop - first) do return
+		}
+	}
+}

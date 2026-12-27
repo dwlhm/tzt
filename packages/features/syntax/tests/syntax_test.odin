@@ -5,6 +5,7 @@ import "core:strings"
 import "core:testing"
 import "tzt:editor"
 import "tzt:features/syntax"
+import "tzt:rope"
 import "tzt:testkit"
 
 @(private = "file")
@@ -235,21 +236,129 @@ coalesces_rapid_edits :: proc(t: ^testing.T) {
 	testing.expect_value(t, layer.version, d.version)
 }
 
+// expect_window draws and checks that spans surround the view, stay inside one
+// window, and sit on the words they are for.
+@(private = "file")
+expect_window :: proc(t: ^testing.T, k: ^testkit.Kit, loc := #caller_location) -> []editor.Span {
+	editor.draw(&k.e)
+	d := k.e.current
+	layer, ok := find_layer(d, "syntax")
+	testing.expect(t, ok, "a large file has a syntax layer", loc = loc)
+	if !ok || len(layer.spans) == 0 {
+		testing.expect(t, false, "a large file has spans", loc = loc)
+		return nil
+	}
+	spans := layer.spans[:]
+	size := rope.length(d.text)
+	testing.expect_value(t, layer.version, d.version, loc = loc)
+	expect_sorted_disjoint(t, spans, size)
+	first, last := spans[0].start, spans[len(spans) - 1].end
+	testing.expect(t, last - first <= syntax.WINDOW_MAX, "spans stay inside one window", loc = loc)
+	testing.expect(t, first <= d.view.top + 16, "spans start before the view", loc = loc)
+	testing.expect(t, last >= min(d.view.top + syntax.MARGIN_AFTER - 16, size - 16), "spans reach below the view", loc = loc)
+	for span in spans {
+		buf: [6]u8
+		word := string(rope.read(d.text, span.start, buf[:min(span.end - span.start, len(buf))]))
+		if span.style == k.e.theme.keyword do testing.expect_value(t, word, "return", loc = loc)
+		if span.style == k.e.theme.number do testing.expect_value(t, word, "123", loc = loc)
+	}
+	return spans
+}
+
+@(private = "file")
+LARGE_LINE :: "return 123\n"
+
+@(private = "file")
+open_large :: proc(t: ^testing.T, k: ^testkit.Kit, dir, content: string) {
+	testing.expect(t, len(content) > syntax.MAX_FILE_BYTES)
+	testkit.write(t, dir, "big.odin", content)
+	testkit.start(k)
+	testkit.open(k, fmt.tprintf("%s/big.odin", dir))
+}
+
 @(test)
-skips_large_files :: proc(t: ^testing.T) {
+large_file_is_highlighted_around_the_view :: proc(t: ^testing.T) {
 	dir := testkit.scratch(t, "syntax-large")
 	defer testkit.discard(dir)
-	big := strings.repeat("return 123\n", 100_000, context.temp_allocator) // > 1 MB
-	testing.expect(t, len(big) > syntax.MAX_FILE_BYTES)
-	testkit.write(t, dir, "big.odin", big)
+	k: testkit.Kit
+	open_large(t, &k, dir, strings.repeat(LARGE_LINE, 200_000, context.temp_allocator))
+	defer testkit.stop(&k)
+	d := k.e.current
 
+	top := expect_window(t, &k)
+	testing.expect_value(t, top[0].start, 0)
+	gutter := k.e.gutter.width(d.text)
+	testing.expect_value(t, k.e.display.next[gutter].style, k.e.theme.keyword)
+
+	// A short way down the window stays as it is; further on it moves along.
+	editor.move(d, 300 * len(LARGE_LINE))
+	testing.expect_value(t, expect_window(t, &k)[0].start, 0)
+	editor.move(d, 3000 * len(LARGE_LINE))
+	testing.expect(t, expect_window(t, &k)[0].start > 0)
+
+	// Jumps are highlighted in the very frame that shows them.
+	for line in ([?]int{100_000, 199_999, 50_000, 0}) {
+		editor.move(d, line * len(LARGE_LINE))
+		expect_window(t, &k)
+		testing.expect_value(t, k.e.display.next[gutter].style, k.e.theme.keyword)
+	}
+
+	// An edit moves the text, and the spans with it.
+	testkit.press(&k, "O\x1b")
+	testing.expect(t, expect_window(t, &k)[0].start > 0)
+
+	// Two panes on far ends of the file are both highlighted.
+	editor.split(&k.e, vertical = false)
+	editor.move(d, 100_000 * len(LARGE_LINE))
+	expect_window(t, &k)
+	first, second := k.e.root_pane.first.pane.rect, k.e.root_pane.second.pane.rect
+	for rect in ([?]editor.Rect{first, second}) {
+		at := (rect.row + 1) * k.e.display.columns + rect.col + gutter
+		testing.expect_value(t, k.e.display.next[at].style, k.e.theme.keyword)
+	}
+}
+
+@(test)
+large_file_of_one_line_stays_bounded :: proc(t: ^testing.T) {
+	dir := testkit.scratch(t, "syntax-one-line")
+	defer testkit.discard(dir)
+	k: testkit.Kit
+	open_large(t, &k, dir, strings.repeat("return 123 ", 200_000, context.temp_allocator))
+	defer testkit.stop(&k)
+	expect_window(t, &k)
+	// Not on a word: the window starts wherever it falls in the line.
+	editor.move(k.e.current, 100_000 * len(LARGE_LINE))
+	editor.draw(&k.e)
+	layer, ok := find_layer(k.e.current, "syntax")
+	testing.expect(t, ok && len(layer.spans) > 0)
+	if !ok || len(layer.spans) == 0 do return
+	last := layer.spans[len(layer.spans) - 1].end
+	testing.expect(t, last - layer.spans[0].start <= syntax.WINDOW_MAX)
+	testing.expect(t, layer.spans[0].start <= k.e.current.view.top && k.e.current.view.top < last)
+}
+
+@(test)
+crossing_the_size_limit_switches_modes :: proc(t: ^testing.T) {
 	k: testkit.Kit
 	testkit.start(&k)
 	defer testkit.stop(&k)
+	small := strings.repeat(LARGE_LINE, 1000, context.temp_allocator)
+	d := editor.new_scratch(&k.e, "grow.odin", {}, nil, transmute([]u8)small)
+	testkit.press(&k, "")
+	layer, ok := find_layer(d, "syntax")
+	testing.expect(t, ok && len(layer.spans) == 2000, "a small file is highlighted whole")
 
-	testkit.open(&k, fmt.tprintf("%s/big.odin", dir))
-	_, ok := find_layer(k.e.current, "syntax")
-	testing.expect(t, !ok, "files > 1 MB must not be highlighted")
+	// Growing while a job for the small text may still run.
+	big := strings.repeat(LARGE_LINE, 100_000, context.temp_allocator)
+	editor.insert(&k.e, 0, 0, "return 123\n")
+	editor.insert(&k.e, 0, 0, big)
+	testkit.press(&k, "")
+	expect_window(t, &k)
+
+	editor.change(&k.e, 0, len(big) + len(LARGE_LINE), nil, 0)
+	testkit.press(&k, "")
+	layer, ok = find_layer(d, "syntax")
+	testing.expect(t, ok && layer.version == d.version && len(layer.spans) == 2000, "highlighted whole again")
 }
 
 @(test)
