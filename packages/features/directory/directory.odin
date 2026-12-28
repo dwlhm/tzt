@@ -17,21 +17,50 @@ import "tzt:rope"
 @(private)
 Entry :: struct {
 	name:      string,
-	device:    posix.dev_t,
-	inode:     posix.ino_t,
+	using file: File,
 	directory: bool,
 	present:   bool, // in the last listing
 }
 
+@(private)
+File :: struct {
+	device: posix.dev_t,
+	inode:  posix.ino_t,
+}
+
 // State numbers entries from 1 in the order they were first seen. Numbers are
-// never reused, so older text (undo) still means the same entries.
+// never reused, so older text (undo) still means the same entries. That is also
+// why a listing that is loaded again goes on with a copy of the state.
 @(private)
 State :: struct {
 	entries: [dynamic]Entry,
+	stamp:   u64, // of the directory, from before it was listed
 }
 
 add :: proc(e: ^editor.Editor) {
-	append(&e.sources, editor.Source{load = load, save = save, forget = forget, margin = margin, follow = follow, dismissable = true})
+	append(&e.sources, editor.Source{
+		load        = load,
+		save        = save,
+		forget      = forget,
+		margin      = margin,
+		follow      = follow,
+		dismissable = true,
+		stamp       = proc(state: rawptr) -> u64 {return (^State)(state).stamp},
+		carry       = carry,
+	})
+}
+
+@(private)
+carry :: proc(raw: rawptr) -> rawptr {
+	from := (^State)(raw)
+	state := new_clone(State{stamp = from.stamp})
+	reserve(&state.entries, len(from.entries))
+	for entry in from.entries {
+		copied := entry
+		copied.name = strings.clone(entry.name)
+		append(&state.entries, copied)
+	}
+	return state
 }
 
 @(private)
@@ -66,9 +95,11 @@ follow :: proc(_: rawptr, doc_path, line: string, _: int) -> editor.Follow_Targe
 load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 	info: posix.stat_t
 	if posix.stat(disk.c_path(path), &info) != .OK || !posix.S_ISDIR(info.st_mode) do return .Not_Mine
-	state := new(State)
+	state := (^State)(out.before)
+	out.before = nil
+	if state == nil do state = new(State)
 	hidden: int
-	out.text, hidden, out.message = _list(state, path, &out.pool)
+	out.text, hidden, out.message = _list(state, path, &out.pool, replaced = out.again)
 	if out.message != "" {
 		forget(state)
 		return .Failed
@@ -84,15 +115,19 @@ _listed :: proc(path: string, hidden: int) -> string {
 	return strings.clone(path)
 }
 
-// _list reads the directory, updates the state and returns the text.
+// _list reads the directory, updates the state and returns the text. For
+// replaced see _number.
 @(private)
-_list :: proc(state: ^State, path: string, pool: ^rope.Pool) -> (text: ^rope.Node, hidden: int, problem: string) {
+_list :: proc(state: ^State, path: string, pool: ^rope.Pool, replaced := false) -> (text: ^rope.Node, hidden: int, problem: string) {
+	own: posix.stat_t
+	if posix.stat(disk.c_path(path), &own) != .OK do return nil, 0, disk.problem(path)
 	dir := posix.opendir(disk.c_path(path))
 	if dir == nil do return nil, 0, disk.problem(path)
 	defer posix.closedir(dir)
+	state.stamp = disk.stamp(disk.identity(own))
 
 	for &entry in state.entries do entry.present = false
-	shown := make([dynamic]int, context.temp_allocator)
+	entries := make([dynamic]Found, context.temp_allocator)
 	for {
 		posix.errno(posix.Errno(0))
 		found := posix.readdir(dir)
@@ -107,8 +142,9 @@ _list :: proc(state: ^State, path: string, pool: ^rope.Pool) -> (text: ^rope.Nod
 			continue
 		}
 		info := disk.look(_in(path, name)) or_continue // gone meanwhile
-		append(&shown, _number(state, name, info))
+		append(&entries, Found{strings.clone(name, context.temp_allocator), {info.st_dev, info.st_ino}, posix.S_ISDIR(info.st_mode)})
 	}
+	shown := _number(state, entries[:], replaced)
 	context.user_ptr = state
 	slice.sort_by(shown[:], proc(a, b: int) -> bool {
 		entries := (^State)(context.user_ptr).entries
@@ -124,28 +160,60 @@ _list :: proc(state: ^State, path: string, pool: ^rope.Pool) -> (text: ^rope.Nod
 	return rope.from_bytes(pool, b.buf[:]), hidden, ""
 }
 
-// _number finds the entry's place in the state: the same name and file, else
-// the same file under a new name, else a new one.
 @(private)
-_number :: proc(state: ^State, name: string, info: posix.stat_t) -> int {
-	renamed := -1
-	for &entry, i in state.entries {
-		if entry.present || entry.inode != info.st_ino || entry.device != info.st_dev do continue
-		if entry.name == name {
-			entry.present = true
-			return i
+Found :: struct {
+	name:      string,
+	file:      File,
+	directory: bool,
+}
+
+// _number finds the place of everything found in the state: the same name and
+// file, else the same file under a new name, else a new place. With replaced, a
+// file that took the name of a gone one gets its place: many programs save that
+// way, and for who looks at the names nothing happened.
+@(private)
+_number :: proc(state: ^State, found: []Found, replaced: bool) -> []int {
+	places := make([]int, len(found), context.temp_allocator)
+	// The entries of each file are a list: a file may have several names.
+	first := make(map[File]int, context.temp_allocator)
+	next := make([]int, len(state.entries), context.temp_allocator)
+	by_name := make(map[string]int, context.temp_allocator)
+	#reverse for entry, i in state.entries {
+		next[i] = first[entry.file] or_else -1
+		first[entry.file] = i
+		if replaced do by_name[strings.clone(entry.name, context.temp_allocator)] = i
+	}
+	Way :: enum {
+		Same,
+		Renamed,
+		Replaced,
+		New,
+	}
+	for &place in places do place = -1
+	for way in Way do for f, n in found {
+		if places[n] >= 0 do continue
+		at := -1
+		switch way {
+		case .Same, .Renamed:
+			for i := first[f.file] or_else -1; i >= 0 && at < 0; i = next[i] {
+				if !state.entries[i].present && (way == .Renamed || state.entries[i].name == f.name) do at = i
+			}
+		case .Replaced:
+			if i, known := by_name[f.name]; known && !state.entries[i].present && state.entries[i].name == f.name do at = i
+		case .New:
+			at = len(state.entries)
+			append(&state.entries, Entry{})
 		}
-		if renamed < 0 do renamed = i
+		if at < 0 do continue
+		entry := &state.entries[at]
+		if entry.name != f.name {
+			delete(entry.name)
+			entry.name = strings.clone(f.name)
+		}
+		entry.file, entry.directory, entry.present = f.file, f.directory, true
+		places[n] = at
 	}
-	if renamed < 0 {
-		append(&state.entries, Entry{device = info.st_dev, inode = info.st_ino, directory = posix.S_ISDIR(info.st_mode)})
-		renamed = len(state.entries) - 1
-	}
-	entry := &state.entries[renamed]
-	delete(entry.name)
-	entry.name = strings.clone(name)
-	entry.present = true
-	return renamed
+	return places
 }
 
 @(private)
@@ -168,6 +236,10 @@ save :: proc(s: ^editor.Save) -> editor.Save_Status {
 			return .Needs_Consent
 		}
 		delete(plan)
+		// All of them, as one that fails may leave some of it behind.
+		for step in steps do for name in ([?]string{step.from, step.to}) {
+			if name != "" do editor.note_written(s, _in(s.path, name))
+		}
 		if s.message = _carry_out(s.path, steps); s.message != "" do return .Failed
 	}
 	hidden: int

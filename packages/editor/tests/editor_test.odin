@@ -19,6 +19,7 @@ Memory :: struct {
 	gate:    sync.Sema, // a load of "/slow" waits for this
 	written: string,
 	fails:   bool,
+	beside:  bool, // a save writes something else too
 }
 
 @(private = "file")
@@ -33,6 +34,7 @@ memory_source := editor.Source {
 		return .Loaded
 	},
 	save = proc(s: ^editor.Save) -> editor.Save_Status {
+		if memory.beside do editor.note_written(s, "/beside")
 		if memory.fails {
 			s.message = strings.clone("the disk said no")
 			return .Failed
@@ -62,7 +64,7 @@ start :: proc(e: ^editor.Editor) {
 		at := e.current.view.cursor
 		editor.insert(e, at, at, string(text[:]))
 	}
-	editor.add_command(e, "shout", {run = proc(e: ^editor.Editor, _: rawptr, what: string, _: bool) {editor.say(e, "%s!", what)}})
+	editor.add_command(e, "shout", {description = "say it louder", run = proc(e: ^editor.Editor, _: rawptr, what: string, _: bool) {editor.say(e, "%s!", what)}})
 	editor.set_size(e, 8, 30)
 }
 
@@ -493,6 +495,62 @@ document_lifecycle_hooks :: proc(t: ^testing.T) {
 }
 
 @(test)
+what_a_save_writes_beside_its_document_is_told :: proc(t: ^testing.T) {
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+	memory = {beside = true}
+	defer memory = {}
+	count := 0
+	editor.add_hook(&e, {
+		on_write = proc(_: ^editor.Editor, data: rawptr, paths: []string) {
+			if len(paths) == 1 && paths[0] == "/beside" do (^int)(data)^ += 1
+		},
+		data = &count,
+	})
+	editor.open(&e, "/a")
+	wait(&e)
+	editor.save(&e)
+	wait(&e)
+	testing.expect_value(t, count, 1)
+	type(&e, "y")
+	wait(&e)
+	delete(memory.written)
+	testing.expect_value(t, count, 2)
+	memory.fails = true // half way
+	editor.save(&e)
+	wait(&e)
+	testing.expect_value(t, count, 3)
+	memory.beside = false
+	editor.save(&e)
+	wait(&e)
+	testing.expect_value(t, count, 3)
+}
+
+@(test)
+text_marked_as_modified_stays_so_until_it_is_saved :: proc(t: ^testing.T) {
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+	memory = {}
+	editor.open(&e, "/a")
+	wait(&e)
+	d := e.current
+	editor.mark_modified(d)
+	type(&e, "x")
+	buffer.undo(&d.buffer)
+	testing.expect(t, editor.modified(d))
+	editor.quit(&e, false)
+	testing.expect(t, !e.quit)
+	editor.save(&e)
+	wait(&e)
+	type(&e, "y")
+	wait(&e)
+	delete(memory.written)
+	testing.expect(t, !editor.modified(d))
+}
+
+@(test)
 view_hook_sees_what_each_pane_draws :: proc(t: ^testing.T) {
 	View_Log :: struct {
 		tops:  [4]int,
@@ -585,6 +643,71 @@ uri_source_parent_and_follow_line :: proc(t: ^testing.T) {
 	editor.open_parent(&e)
 	wait(&e)
 	testing.expect_value(t, e.current.path, "virt://root")
+}
+
+@(test)
+a_place_is_found_as_near_as_there_is_text :: proc(t: ^testing.T) {
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+	inject_at(&e.sources, 0, editor.Source {
+		load = proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
+			if !strings.has_prefix(path, "virt://") do return .Not_Mine
+			out.text = rope.from_bytes(&out.pool, transmute([]u8)string("aé👩\u200d🚀b\n#hid\nlast"))
+			return .Loaded
+		},
+		forget = proc(_: rawptr) {},
+		margin = proc(line: []u8) -> int {
+			return 1 if len(line) > 0 && line[0] == '#' else 0
+		},
+		follow = proc(_: rawptr, _, _: string, _: int) -> editor.Follow_Target {
+			return {path = "virt://followed", line = 0, column = 14}
+		},
+	})
+	Case :: struct {
+		line:   int,
+		column: Maybe(int),
+		at:     int,
+	}
+	cases := []Case {
+		{0, nil, 0}, {0, 0, 0}, {0, 1, 1}, {0, 14, 14},
+		{0, 2, 1}, {0, 9, 3}, // inside é, and inside the astronaut
+		{0, 15, 15}, {0, 999, 15}, {0, max(int), 15}, {0, -1, 0},
+		{1, nil, 17}, {1, 0, 17}, {1, 3, 19}, // what is hidden is no place
+		{9, 2, 23}, {9, 999, 25},
+	}
+	for c, i in cases {
+		// Once while it is opened, and once when it is open.
+		path := fmt.tprintf("virt://%d", i)
+		for _ in 0 ..< 2 {
+			editor.open_at(&e, path, c.line, c.column)
+			wait(&e)
+			testing.expect_value(t, e.current.path, path)
+			testing.expectf(t, e.current.view.cursor == c.at, "%v: at %d", c, e.current.view.cursor)
+			editor.move(e.current, 21)
+		}
+		editor.open_at(&e, path, -1, 3)
+		testing.expect_value(t, e.current.view.cursor, 21)
+	}
+	testing.expect(t, editor.follow(&e))
+	wait(&e)
+	testing.expect_value(t, e.current.path, "virt://followed")
+	testing.expect_value(t, e.current.view.cursor, 14)
+}
+
+@(test)
+the_name_of_a_scratch_buffer_is_no_file :: proc(t: ^testing.T) {
+	e: editor.Editor
+	start(&e)
+	defer editor.destroy(&e)
+	d := editor.new_scratch(&e, "[list]", {}, nil, transmute([]u8)string("text"))
+	editor.insert(&e, 0, 0, "more ")
+	for force in ([]bool{false, true}) {
+		editor.save(&e, force = force)
+		testing.expect(t, !d.saving && !e.consent.active)
+		testing.expect(t, e.message.error)
+		testing.expect_value(t, e.message.text, "Cannot save this document")
+	}
 }
 
 @(test)

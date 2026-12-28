@@ -91,23 +91,29 @@ _indent_scope :: proc(t: ^Text, from: int, target: Scope_Target, around: bool) -
 	}
 	if header_line < 0 do return
 
-	// Walk downward to find the end of the indented body.
 	body_start := header_line + 1
-	body_end := header_line
-	scanned := 0
-	for ln := header_line + 1; ln <= last_ln && scanned < SCOPE_WINDOW; ln += 1 {
-		ls, le := rope.line_start(text, ln), rope.line_end(text, ln)
-		scanned += le - ls + 1
-		ind, blank := _line_indent(t, ln)
-		if blank do continue
-		if ind <= header_indent do break
-		body_end = ln
-	}
+	body_end := _body_end(t, header_line, header_indent, last_ln, SCOPE_WINDOW)
 	if around {
 		return layout.text_start(t.flow, header_line), rope.line_end(text, body_end), .Linewise, true
 	}
 	if body_end < body_start do return
 	return layout.text_start(t.flow, body_start), rope.line_end(text, body_end), .Linewise, true
+}
+
+// _body_end returns the last line, up to last, of what is indented more than
+// indent below header, or header when nothing is. It reads about window bytes.
+@(private)
+_body_end :: proc(t: ^Text, header, indent, last, window: int) -> int {
+	end := header
+	scanned := 0
+	for ln := header + 1; ln <= last && scanned < window; ln += 1 {
+		scanned += rope.line_end(t.flow.text, ln) - rope.line_start(t.flow.text, ln) + 1
+		ind, blank := _line_indent(t, ln)
+		if blank do continue
+		if ind <= indent do break
+		end = ln
+	}
+	return end
 }
 
 @(private)

@@ -36,7 +36,10 @@ while True:
     method = msg.get("method")
     mid = msg.get("id")
     if method == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {
+            "definitionProvider": True, "hoverProvider": True, "documentFormattingProvider": True,
+            "codeActionProvider": True, "completionProvider": {}, "renameProvider": True,
+        }}})
     elif method == "textDocument/didOpen":
         uri = msg["params"]["textDocument"]["uri"]
         send({
@@ -276,6 +279,8 @@ lsp_diagnostics_definition_hover_fmt_fix_complete_rename :: proc(t: ^testing.T) 
 	testkit.send(&k, "\x1bu")
 
 	// Multi-file :lsp-rename opens [rename] plan; :w previews (consent), 'y' applies to disk.
+	testkit.send(&k, ":w\r") // what is not saved would be refused
+	for k.e.current.saving do editor.collect(&k.e, wait = true)
 	testkit.send(&k, ":lsp-rename multi_name\r")
 	testing.expect(t, wait_until(&k, in_rename_buf), "multi-file rename opens [rename] buffer")
 	testkit.send(&k, ":w\r")
@@ -351,7 +356,7 @@ while True:
     mid = m.get("id")
     meth = m.get("method", "")
     if meth == "initialize":
-        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {}}})
+        send({"jsonrpc": "2.0", "id": mid, "result": {"capabilities": {"documentFormattingProvider": True, "renameProvider": True}}})
     elif meth == "textDocument/didOpen":
         uri = m["params"]["textDocument"]["uri"]
         send({"jsonrpc": "2.0", "method": "textDocument/publishDiagnostics", "params": {
@@ -380,7 +385,7 @@ while True:
 `
 	testkit.write(t, dir, "utf16_lsp.py", utf16_lsp)
 	testkit.write(t, dir, "main.odin", "café 🚀 foo()\n")
-	testkit.write(t, dir, "other.odin", "café 🚀 foo()\n")
+	testkit.write(t, dir, "other.odin", "café 🚀 bar()\n")
 
 	k: testkit.Kit
 	testkit.start(&k)
@@ -397,6 +402,8 @@ while True:
 	}), fmt.tprintf("got %q", testkit.text(&k)))
 
 	// Move cursor to 'b' of "bar" (byte offset 11, UTF-16 col 8) and multi-file rename.
+	testkit.send(&k, ":w\r") // what is not saved would be refused
+	for k.e.current.saving do editor.collect(&k.e, wait = true)
 	editor.move(k.e.current, 11)
 	testkit.send(&k, ":lsp-rename baz\r")
 	testing.expect(t, wait_until(&k, proc(k: ^testkit.Kit) -> bool {

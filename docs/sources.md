@@ -58,7 +58,7 @@ buffer behavior and O(1) navigation (no subprocess is spawned when pressing
 parent <uri-or-path>
 message <status-line-text>
 readonly
-follow <0-based-line> <target-path-or-uri> [<0-based-target-line>]
+follow <0-based-line> <target-path-or-uri> [<0-based-target-line> [<0-based-byte-in-it>]]
 ---
 <buffer text starts here>
 ```
@@ -66,12 +66,16 @@ follow <0-based-line> <target-path-or-uri> [<0-based-target-line>]
 - **`parent`**: where `-` navigates.
 - **`message`**: text shown on the status line after loading/saving.
 - **`readonly`**: rejects `:w` on this buffer.
-- **`follow`**: maps a 0-based line in the buffer to a file path or URI (and
-  optional 0-based line number) opened on `Enter`.
+- **`follow`**: maps a 0-based line in the buffer to a file path or URI opened
+  on `Enter`. After it may come a 0-based line number, and after that the byte
+  in that line where the cursor goes. Without the byte it goes to the start of
+  the line. A place that the file does not have any more becomes the nearest
+  one it has.
 
 If a line has no explicit `follow` directive, `Enter` automatically falls back
-to recognizing `path:line` (1-based) on that line (for grep, compiler, or test
-output).
+to recognizing `path:line` or `path:line:column` at its start (for grep,
+compiler, or test output). Both numbers count from 1, and the column counts
+bytes. A column followed by a letter, `_` or `.` is taken as text of the line.
 
 ### Hidden entry IDs (for editable buffers)
 

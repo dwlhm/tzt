@@ -24,6 +24,46 @@ is_expression :: proc(pattern: string) -> bool {
 	return strings.contains_any(pattern, EXPRESSION_BYTES)
 }
 
+// read returns what a pattern means that a person typed: an expression, or nil
+// when it is plain text, is not a valid expression (so that "[foo" finds
+// itself) or plain says so. A pattern without capitals also finds capitals:
+// any_case. Free the expression with free_expression.
+read :: proc(pattern: string, plain := false) -> (expression: Maybe(Expression), any_case: bool) {
+	if !plain && is_expression(pattern) {
+		any_case = !has_capital(pattern, true)
+		if compiled, problem := compile_expression(pattern, any_case); problem == "" do return compiled, any_case
+	}
+	return nil, !has_capital(pattern, false)
+}
+
+// has_capital does not count the letter of an escape such as \S in an
+// expression. Only ASCII letters count.
+has_capital :: proc(pattern: string, expression: bool) -> bool {
+	for i := 0; i < len(pattern); i += 1 {
+		if expression && pattern[i] == '\\' {
+			i += 1
+		} else if pattern[i] >= 'A' && pattern[i] <= 'Z' {
+			return true
+		}
+	}
+	return false
+}
+
+// contains tells whether plain is in text. With any_case a small ASCII letter
+// in plain also stands for the capital.
+contains :: proc(text, plain: string, any_case: bool) -> bool {
+	if !any_case do return strings.contains(text, plain)
+	next: for i := 0; i + len(plain) <= len(text); i += 1 {
+		for j in 0 ..< len(plain) {
+			c := text[i + j]
+			if c >= 'A' && c <= 'Z' do c += 'a' - 'A'
+			if c != plain[j] do continue next
+		}
+		return true
+	}
+	return false
+}
+
 // compile_expression allocates with context.allocator; free the result with
 // free_expression. When there is a problem there is nothing to free.
 compile_expression :: proc(pattern: string, any_case: bool) -> (expression: Expression, problem: string) {

@@ -141,3 +141,14 @@ one two\nthree\n\nfour\n	wd}	one \n\nfour\n	3
 one\ntwo\n\nfour\n	y}Gp	one\ntwo\n\nfour\none\ntwo\n	14
 one\ntwo\n\nfour\n	c}x\e	x\n\nfour\n	0
 one two\nthree\n	jdb	one \nthree\n	3
+<a href="x">hi <b>you</b> all</a>\n	fhdit	<a href="x"></a>\n	12
+<a href="x">hi <b>you</b> all</a>\n	fydit	<a href="x">hi <b></b> all</a>\n	18
+<a href="x">hi <b>you</b> all</a>\n	fydat	<a href="x">hi  all</a>\n	15
+<a href="x">hi <b>you</b> all</a>\n	f<dat	<a href="x">hi  all</a>\n	15
+<a href="x">hi <b>you</b> all</a>\n	$dat	\n	0
+<a>x <br> y <img/> z</a>\n	fzdit	<a></a>\n	3
+<a>\n  <B>x</b>\n</a>\n	jdat	<a>\n  \n</a>\n	5
+<a></a>\n	dit	<a></a>\n	3
+<a>one</a> two\n	fwdat	<a>one</a> two\n	12
+<a>one</a> two\n	fncitX\e	<a>X</a> two\n	3
+<a>one</a>\n	fnvity$p	<a>one</a>one\n	12

@@ -5,21 +5,15 @@ package config
 import "core:os"
 import "core:strconv"
 import "core:strings"
-import "core:unicode/utf8"
 import "tzt:disk"
 import "tzt:editor"
 import "tzt:keys"
 
-Token :: struct {
-	name: keys.Name,
-	char: rune,
-	mods: keys.Mods,
-}
-
 Mapping :: struct {
-	mode: string,
-	from: [dynamic]Token,
-	to:   [dynamic]Token,
+	mode:              string,
+	from:              [dynamic]keys.Stroke,
+	to:                [dynamic]keys.Stroke,
+	from_text, to_text: string, // as in the file, for the list of keys
 }
 
 Config :: struct {
@@ -32,7 +26,7 @@ add :: proc(e: ^editor.Editor) -> ^Config {
 	c := new(Config)
 	c.inner = e.keyboard
 	e.keyboard = {press = press, settle = settle, data = c}
-	editor.add_command(e, "set", {run = _cmd_set})
+	editor.add_command(e, "set", {run = _cmd_set, description = "show the options, or set one: set <option> <value>"})
 	_load(c, e)
 	return c
 }
@@ -42,6 +36,8 @@ remove :: proc(c: ^Config) {
 		delete(m.mode)
 		delete(m.from)
 		delete(m.to)
+		delete(m.from_text)
+		delete(m.to_text)
 	}
 	delete(c.mappings)
 	_clear_pending(c)
@@ -52,7 +48,7 @@ remove :: proc(c: ^Config) {
 @(private)
 press :: proc(e: ^editor.Editor, data: rawptr, key: keys.Key) {
 	c := (^Config)(data)
-	if len(c.mappings) == 0 {
+	if len(c.mappings) == 0 || e.mapped {
 		_forward_press(e, c, key)
 		return
 	}
@@ -64,13 +60,13 @@ press :: proc(e: ^editor.Editor, data: rawptr, key: keys.Key) {
 	// diverged: flush buffered keys, then process the new key fresh
 	last := c.pending[len(c.pending) - 1]
 	for i in 0 ..< len(c.pending) - 1 {
-		_forward_press(e, c, c.pending[i])
+		_give(e, c, c.pending[i])
 		delete(c.pending[i].text)
 	}
 	clear(&c.pending)
 	append(&c.pending, last)
 	if _resolve(e, c) do return
-	_forward_press(e, c, last)
+	_give(e, c, last)
 	_clear_pending(c)
 }
 
@@ -98,14 +94,21 @@ _forward_press :: proc(e: ^editor.Editor, c: ^Config, key: keys.Key) {
 }
 
 @(private)
-_emit :: proc(e: ^editor.Editor, c: ^Config, tokens: []Token) {
-	for t in tokens {
-		k := keys.Key{name = t.name, char = t.char, mods = t.mods}
-		if e.prompt.active || e.consent.active {
-			editor.press(e, k)
-		} else {
-			_forward_press(e, c, k)
-		}
+_emit :: proc(e: ^editor.Editor, c: ^Config, tokens: []keys.Stroke) {
+	for t in tokens do _give(e, c, {name = t.name, char = t.char, mods = t.mods})
+}
+
+// _give passes on a key that is through with the maps, to what is there after
+// the keys before it: they may have made the editor wait or ask.
+@(private)
+_give :: proc(e: ^editor.Editor, c: ^Config, key: keys.Key) {
+	switch {
+	case e.hold.active:
+		editor.hold_mapped(e, key)
+	case e.prompt.active || e.consent.active:
+		editor.press(e, key)
+	case:
+		_forward_press(e, c, key)
 	}
 }
 
@@ -140,7 +143,7 @@ _match :: proc(c: ^Config, mode: string, pending: []keys.Key) -> (exact: ^Mappin
 }
 
 @(private)
-_token_matches_key :: proc(t: Token, k: keys.Key) -> bool {
+_token_matches_key :: proc(t: keys.Stroke, k: keys.Key) -> bool {
 	if t.name != k.name do return false
 	if t.name == .Char {
 		return t.char == k.char && t.mods == k.mods
@@ -179,6 +182,8 @@ _parse_line :: proc(c: ^Config, e: ^editor.Editor, raw: string) {
 		_forward_config(e, raw, rest, "lsp-config", require_dot = true)
 	case "source":
 		_forward_config(e, raw, rest, "source-config", require_dot = false)
+	case "agent":
+		_forward_config(e, raw, rest, "agent-config", require_dot = false)
 	case "set":
 		_parse_set(e, raw, rest)
 	case:
@@ -211,12 +216,13 @@ _cmd_set :: proc(e: ^editor.Editor, _: rawptr, args: string, _: bool) {
 		}
 		editor.say(
 			e,
-			"tab-width=%d expandtab=%s relative-number=%s wrap=%s auto-complete=%s",
+			"tab-width=%d expandtab=%s relative-number=%s wrap=%s auto-complete=%s auto-pair=%s",
 			o.tab_width,
 			"on" if o.expand_tab else "off",
 			"on" if o.relative_number else "off",
 			"on" if o.wrap else "off",
 			ac,
+			"on" if o.auto_pair else "off",
 		)
 		return
 	}
@@ -245,10 +251,10 @@ _apply_set_line :: proc(e: ^editor.Editor, rest: string) -> bool {
 			e.options.auto_complete = .Auto
 		case "manual":
 			e.options.auto_complete = .Manual
-			editor.cancel_timer(e)
+			_cancel_completion(e)
 		case "off":
 			e.options.auto_complete = .Off
-			editor.cancel_timer(e)
+			_cancel_completion(e)
 			if e.popup.active && e.popup.anchor == .Cursor do editor.popup_close(e)
 		case:
 			return false
@@ -264,14 +270,23 @@ _apply_set_line :: proc(e: ^editor.Editor, rest: string) -> bool {
 		e.options.relative_number = on
 	case "wrap":
 		e.options.wrap = on
+	case "auto-pair":
+		e.options.auto_pair = on
 	case "lsp-auto":
 		editor.run(e, "lsp-auto", val)
 	case "format-on-save":
 		editor.run(e, "lsp-format-on-save", val)
+	case "session":
+		editor.run(e, "session-auto", val)
 	case:
 		return false
 	}
 	return true
+}
+
+@(private)
+_cancel_completion :: proc(e: ^editor.Editor) {
+	if "lsp-complete-cancel" in e.commands do editor.run(e, "lsp-complete-cancel")
 }
 
 @(private)
@@ -291,8 +306,9 @@ _parse_map :: proc(c: ^Config, e: ^editor.Editor, raw, rest: string) {
 		editor.fail(e, "Bad config line: %s", raw)
 		return
 	}
-	m := Mapping{mode = strings.clone(mode), from = from, to = to}
+	m := Mapping{strings.clone(mode), from, to, strings.clone(from_s), strings.clone(to_s)}
 	append(&c.mappings, m)
+	editor.add_user_key(e, m.mode, m.from_text, m.to_text)
 }
 
 @(private)
@@ -365,57 +381,15 @@ _next_field :: proc(s: string) -> (field, rest: string) {
 }
 
 @(private)
-_parse_tokens :: proc(s: string) -> (out: [dynamic]Token, ok: bool) {
-	i := 0
-	for i < len(s) {
-		if s[i] == '<' {
-			end := strings.index_byte(s[i:], '>')
-			if end < 0 {
-				delete(out)
-				return {}, false
-			}
-			tag := s[i + 1:i + end]
-			t, tok_ok := _parse_tag(tag)
-			if !tok_ok {
-				delete(out)
-				return {}, false
-			}
-			append(&out, t)
-			i += end + 1
-			continue
-		}
-		r, size := utf8.decode_rune_in_string(s[i:])
-		if r == utf8.RUNE_ERROR && size <= 1 {
+_parse_tokens :: proc(s: string) -> (out: [dynamic]keys.Stroke, ok: bool) {
+	for rest := s; rest != ""; {
+		stroke, size, known := keys.read_stroke(rest)
+		if !known {
 			delete(out)
 			return {}, false
 		}
-		append(&out, Token{name = .Char, char = r})
-		i += size
+		append(&out, stroke)
+		rest = rest[size:]
 	}
 	return out, true
-}
-
-@(private)
-_parse_tag :: proc(tag: string) -> (Token, bool) {
-	switch tag {
-	case "Esc", "ESC", "Escape":
-		return {name = .Escape}, true
-	case "CR", "Enter", "Return":
-		return {name = .Enter}, true
-	case "Tab":
-		return {name = .Tab}, true
-	case "Space":
-		return {name = .Char, char = ' '}, true
-	case "BS", "Backspace":
-		return {name = .Backspace}, true
-	}
-	if len(tag) >= 3 && (tag[0] == 'C' || tag[0] == 'c') && tag[1] == '-' {
-		r, size := utf8.decode_rune_in_string(tag[2:])
-		if size == len(tag) - 2 && r != utf8.RUNE_ERROR {
-			ch := r
-			if ch >= 'A' && ch <= 'Z' do ch = ch + ('a' - 'A')
-			return {name = .Char, char = ch, mods = {.Ctrl}}, true
-		}
-	}
-	return {}, false
 }

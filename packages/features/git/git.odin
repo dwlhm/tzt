@@ -28,6 +28,7 @@ View_Kind :: enum {
 	Log,
 	Show,
 	Branches,
+	Blame,
 }
 
 @(private)
@@ -77,7 +78,7 @@ State :: struct {
 	targets:        [dynamic]Diff_Target,
 }
 
-add :: proc(e: ^editor.Editor) {
+add :: proc(e: ^editor.Editor) -> ^Git {
 	append(&e.sources, editor.Source{
 		load        = load,
 		save        = save,
@@ -87,14 +88,25 @@ add :: proc(e: ^editor.Editor) {
 		parent      = parent,
 		dismissable = true,
 	})
-	editor.add_command(e, "Gdiff", {run = _cmd_diff})
+	editor.add_command(e, "Gdiff", {run = _cmd_diff, description = "changes against the git index, or --staged ones"})
+	editor.add_command(e, "blame", {run = _cmd_blame, description = "who last changed each line of this text"})
 	for spec in ([?]struct {
-		kind: View_Kind,
-		name: string,
-	}{{.Status, "git"}, {.Status, "G"}, {.Log, "Glog"}, {.Branches, "Gbranch"}}) {
-		editor.add_command(e, spec.name, {run = _cmd_view, data = rawptr(uintptr(spec.kind))})
+		kind:       View_Kind,
+		name, help: string,
+	} {
+		{.Status, "git", "git status: stage, unstage, discard, commit"},
+		{.Status, "G", "git status, short for :git"},
+		{.Log, "Glog", "git history of this file, directory or repository"},
+		{.Branches, "Gbranch", "git branches: switch, create, rename, delete"},
+	}) {
+		editor.add_command(e, spec.name, {run = _cmd_view, data = rawptr(uintptr(spec.kind)), description = spec.help})
+	}
+	for mode in editor.COMMAND_MODES {
+		editor.add_key(e, mode, "gs", "git", "", "git status", jump = true)
+		editor.add_key(e, mode, "gh", "Glog", "", "git log", jump = true)
 	}
 	editor.add_hook(e, {on_open = _on_doc, on_change = _on_doc})
+	return _add_signs(e)
 }
 
 // _parse_entry_id parses a leading "/<digits>\t" hidden entry prefix.
@@ -146,6 +158,9 @@ _parse_uri :: proc(path: string) -> (u: URI, ok: bool) {
 	case strings.has_prefix(rest, "log/"):
 		repo, _, rel := strings.partition(rest[len("log"):], "?")
 		return {kind = .Log, repo = repo, rel = rel}, repo != ""
+	case strings.has_prefix(rest, "blame/"):
+		repo, _, rel := strings.partition(rest[len("blame"):], "?")
+		return {kind = .Blame, repo = repo, rel = rel}, repo != "" && rel != ""
 	case strings.has_prefix(rest, "branches/"):
 		return {kind = .Branches, repo = rest[len("branches"):]}, true
 	case strings.has_prefix(rest, "show/"):
@@ -235,6 +250,8 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 		out.text, msg, err = _load_show(state, u.hash, &out.pool)
 	case .Branches:
 		out.text, msg, err = _load_branches(state, &out.pool)
+	case .Blame:
+		out.text, msg, err = _load_blame(state, &out.pool)
 	}
 	if err != "" {
 		forget(state)
@@ -288,6 +305,10 @@ save :: proc(s: ^editor.Save) -> editor.Save_Status {
 			return .Needs_Consent
 		}
 		delete(plan)
+		for step in status_steps do if step.action == .Discard_Worktree || step.action == .Trash_Untracked {
+			editor.note_written(s, fmt.tprintf("%s/%s", strings.trim_suffix(state.repo, "/"), step.path))
+		}
+		for step in branch_steps do if step.action == .Switch do editor.note_written(s, state.repo)
 		exec_err := _execute_status(state, status_steps[:]) if state.kind == .Status else _execute_branches(state, branch_steps[:], s.force)
 		if exec_err != "" {
 			s.message = exec_err
@@ -323,6 +344,8 @@ follow :: proc(raw: rawptr, doc_path, line: string, line_number: int) -> editor.
 		return _follow_log(state, line)
 	case .Branches:
 		return {path = _status_uri(state.repo), line = -1}
+	case .Blame:
+		return _follow_blame(state, line, line_number)
 	}
 	return {}
 }
@@ -350,6 +373,8 @@ parent :: proc(raw: rawptr, doc_path: string) -> string {
 		return _status_uri(state.repo)
 	case .Show:
 		return _log_uri(state.repo, state.rel)
+	case .Blame:
+		return fmt.tprintf("%s/%s", strings.trim_suffix(state.repo, "/"), state.rel)
 	}
 	return ""
 }
@@ -561,6 +586,12 @@ _on_doc :: proc(e: ^editor.Editor, _: rawptr, d: ^editor.Document) {
 					append(&spans, editor.Span{vis_start, line_end, t.diag_warn})
 				} else {
 					_highlight_commit_line(&spans, vis, vis_start, t)
+				}
+			case .Blame:
+				if hash, is_commit := _commit_hash(vis); is_commit && !_is_uncommitted(hash) {
+					append(&spans, editor.Span{vis_start, vis_start + len(hash), t.number})
+				} else if vis[0] == '#' {
+					append(&spans, editor.Span{vis_start, line_end, t.comment})
 				}
 			case .Branches:
 				if vis[0] == '#' {

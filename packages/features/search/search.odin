@@ -108,15 +108,18 @@ Query :: struct {
 
 add :: proc(e: ^editor.Editor) -> ^Search {
 	s := new(Search)
-	editor.add_command(e, "search", {ask_forward, s})
-	editor.add_command(e, "search-back", {ask_backward, s})
-	editor.add_command(e, "search-next", {next, s})
-	editor.add_command(e, "search-previous", {previous, s})
-	editor.add_command(e, "search-word", {word, s})
-	nohl_cmd := editor.Command{run = nohl}
-	editor.add_command(e, "nohl", nohl_cmd)
-	editor.add_command(e, "noh", nohl_cmd)
+	editor.add_commands(e, s, COMMANDS)
 	return s
+}
+
+@(private)
+COMMANDS :: editor.Commands {
+	{"search: search forward in this buffer", ask_forward},
+	{"search-back: search backward in this buffer", ask_backward},
+	{"search-next: go to the next match", next},
+	{"search-previous: go to the previous match", previous},
+	{"search-word: search for the word under the cursor", word},
+	{"nohl noh: stop showing search matches", nohl},
 }
 
 @(private)
@@ -166,25 +169,12 @@ previous :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 @(private)
 word :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 	s := (^Search)(data)
-	d := e.current
-	r := glyph.Reader{text = d.text}
-	start, end := d.view.cursor, d.view.cursor
-	for {
-		cluster := glyph.at(&r, end)
-		if len(cluster) == 0 || glyph.class(cluster) != .Word || end - start > glyph.MAX_BYTES do break
-		end += len(cluster)
-	}
-	for start > 0 && end - start <= glyph.MAX_BYTES {
-		before := glyph.prev(d.text, start)
-		if glyph.class(glyph.at(&r, before)) != .Word do break
-		start = before
-	}
-	buf: [2 * glyph.MAX_BYTES]u8
-	if start == end || end - start > len(buf) {
+	found := editor.word_at_cursor(e.current)
+	if found == "" {
 		editor.fail(e, "No word under the cursor")
 		return
 	}
-	_set_pattern(s, string(rope.read(d.text, start, buf[:end - start])), true)
+	_set_pattern(s, found, true)
 	s.backward = false
 	_go(e, s, false)
 }
@@ -205,34 +195,6 @@ _still_shown :: proc(e: ^editor.Editor, s: ^Search, d: ^editor.Document) -> Mayb
 		if layer.name == "search" && layer.version == d.version do return s.shown
 	}
 	return nil
-}
-
-// _has_capital does not count the letter of an escape such as \S.
-@(private)
-_has_capital :: proc(pattern: string, expression: bool) -> bool {
-	for i := 0; i < len(pattern); i += 1 {
-		if expression && pattern[i] == '\\' {
-			i += 1
-		} else if pattern[i] >= 'A' && pattern[i] <= 'Z' {
-			return true
-		}
-	}
-	return false
-}
-
-// _read_pattern falls back to plain text when the pattern is not a valid
-// expression, so that "[foo" finds itself.
-@(private)
-_read_pattern :: proc(q: ^Query, plain: bool) {
-	if !plain && pat.is_expression(q.pattern) {
-		q.any_case = !_has_capital(q.pattern, true)
-		expression, problem := pat.compile_expression(q.pattern, q.any_case)
-		if problem == "" {
-			q.expression = expression
-			return
-		}
-	}
-	q.any_case = !_has_capital(q.pattern, false)
 }
 
 @(private)
@@ -261,7 +223,7 @@ _go :: proc(e: ^editor.Editor, s: ^Search, backward: bool) {
 		budget   = DIRECT_BYTES,
 		shown    = _still_shown(e, s, d),
 	}
-	_read_pattern(&q, s.plain)
+	q.expression, q.any_case = pat.read(q.pattern, s.plain)
 	if expression, ok := q.expression.?; ok {
 		q.budget = DIRECT_EXPRESSION_BYTES * DIRECT_PROGRAM / max(len(expression.program), DIRECT_PROGRAM)
 	}
@@ -273,6 +235,7 @@ _go :: proc(e: ^editor.Editor, s: ^Search, backward: bool) {
 	}
 	q.direct, q.gave_up = false, false
 	job := new_clone(q)
+	job.flow.hidden = nil // stays with this thread
 	job.pattern = strings.clone(s.pattern)
 	rope.retain(job.flow.text)
 	job.ticket = editor.hold(e, &job.cancelled)

@@ -70,19 +70,39 @@ after :: proc(t: ^Text, at: int) -> int {
 	return at + len(glyph.at(&t.reader, at))
 }
 
-// forward and back step over a line break and the margin behind it at once.
+// text_end returns where the last shown line ends, with its line break if it
+// is also the last of the text.
+@(private)
+text_end :: proc(t: ^Text) -> int {
+	last := layout.last_shown(t.flow)
+	return rope.length(t.flow.text) if last == layout.last_line(t.flow.text) else line_end(t, last)
+}
+
+// next_shown returns line, or when it is hidden the shown one after it, or
+// before it when there is none after.
+@(private)
+next_shown :: proc(t: ^Text, line: int) -> int {
+	near := layout.near_line(t.flow, line)
+	return near if near >= line else layout.lines_from(t.flow, near, 1)
+}
+
+// forward and back step over a line break, the hidden lines behind it and the
+// margin at once.
 @(private)
 forward :: proc(t: ^Text, at: int) -> int {
 	next := after(t, at)
-	if next < rope.length(t.flow.text) && class_at(t, at, false) == .Newline do return layout.text_start(t.flow, line_of(t, next))
-	return next
+	if next >= rope.length(t.flow.text) || class_at(t, at, false) != .Newline do return next
+	line := line_of(t, at)
+	below := layout.lines_from(t.flow, line, 1)
+	return layout.text_start(t.flow, below) if below > line else text_end(t)
 }
 
 @(private)
 back :: proc(t: ^Text, at: int) -> int {
 	line := line_of(t, at)
 	if at > layout.text_start(t.flow, line) do return glyph.prev(t.flow.text, at)
-	return line_end(t, line - 1) if line > 0 else at
+	above := layout.lines_from(t.flow, line, -1)
+	return line_end(t, above) if above < line else at
 }
 
 @(private)
@@ -97,7 +117,7 @@ first_nonblank :: proc(t: ^Text, line: int) -> int {
 lines :: proc(e: ^editor.Editor, t: ^Text, count: int) -> (m: Motion, ok: bool) {
 	view := &e.current.view
 	line := line_of(t, view.cursor)
-	target := clamp(line + count, 0, layout.last_line(t.flow.text))
+	target := layout.lines_from(t.flow, line, count)
 	return to_line(e, t, target), target != line
 }
 
@@ -111,7 +131,7 @@ to_line :: proc(e: ^editor.Editor, t: ^Text, target: int) -> Motion {
 
 @(private)
 word_forward :: proc(t: ^Text, from: int, big: bool) -> (at: int, ok: bool) {
-	size := rope.length(t.flow.text)
+	size := text_end(t)
 	at = from
 	start := class_at(t, at, big)
 	if start != .Blank && start != .Newline {
@@ -134,7 +154,7 @@ word_forward :: proc(t: ^Text, from: int, big: bool) -> (at: int, ok: bool) {
 // at from when here is set.
 @(private)
 word_end :: proc(t: ^Text, from: int, big, here: bool) -> (at: int, ok: bool) {
-	size := rope.length(t.flow.text)
+	size := text_end(t)
 	at = from if here else forward(t, from)
 	for at < size {
 		class := class_at(t, at, big)
@@ -154,7 +174,7 @@ word_end :: proc(t: ^Text, from: int, big, here: bool) -> (at: int, ok: bool) {
 
 @(private)
 word_back :: proc(t: ^Text, from: int, big: bool) -> (at: int, ok: bool) {
-	first := layout.text_start(t.flow, 0)
+	first := layout.text_start(t.flow, layout.first_shown(t.flow))
 	at = from
 	for at > first {
 		before := back(t, at)
@@ -206,18 +226,19 @@ is_char :: proc(cluster: []u8, char: rune) -> bool {
 // paragraph goes to the next empty line in the given direction.
 @(private)
 paragraph :: proc(t: ^Text, from: int, direction: int) -> (at: int, ok: bool) {
-	last := layout.last_line(t.flow.text)
 	line := line_of(t, from)
 	empty :: proc(t: ^Text, line: int) -> bool {
 		return layout.text_start(t.flow, line) == line_end(t, line)
 	}
-	for line > 0 && direction < 0 || line < last && direction > 0 {
-		line += direction
-		start := layout.text_start(t.flow, line)
-		if empty(t, line) && !empty(t, line - direction) do return start, true
+	for {
+		next := layout.lines_from(t.flow, line, direction)
+		if next == line do break
+		start := layout.text_start(t.flow, next)
+		if empty(t, next) && !empty(t, line) do return start, true
 		if abs(start - from) > SCAN_MAX do return from, false
+		line = next
 	}
-	return layout.text_start(t.flow, 0) if direction < 0 else line_end(t, last), true
+	return layout.text_start(t.flow, line) if direction < 0 else line_end(t, line), true
 }
 
 // Bytes reads single bytes in any order without a tree lookup for each.
@@ -325,6 +346,10 @@ object :: proc(t: ^Text, path: string, from: int, char: rune, around: bool) -> (
 		return _scope_object(t, path, from, .Control, around)
 	case 'a':
 		return _argument_object(t, path, from, around)
+	case 't':
+		x := _element(t, from, 1) or_return
+		if around do return x.start, x.end, .Exclusive, true
+		return x.inner, x.inner_end, .Exclusive, true
 	case 'b':
 		return _bracketed(text, from, PAIRS[0], around)
 	case 'B':

@@ -21,6 +21,7 @@ Flow :: struct {
 	margin:    Margin, // nil: none
 	tab_width: int,    // 0: glyph.TAB_STOP (8)
 	no_wrap:   bool,   // true: one visual row per logical line
+	hidden:    ^Hidden, // lines without rows; nil: none
 }
 
 @(private)
@@ -65,11 +66,14 @@ row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 	return at, at >= stop
 }
 
-// row_start returns where the row that shows offset starts.
+// row_start returns where the row that shows offset starts. An offset on a
+// hidden line belongs to the end of the shown line above it.
 row_start :: proc(f: Flow, offset: int) -> int {
-	line := min(rope.line_of(f.text, offset), last_line(f.text))
-	first := text_start(f, line)
+	line := rope.line_of(f.text, offset)
+	shown := near_line(f, min(line, last_line(f.text)))
+	first := text_start(f, shown)
 	if f.no_wrap do return first
+	offset := offset if line == shown else rope.line_end(f.text, shown) if shown < line else first
 	start := _segment(f, first, max(offset, first))
 	for {
 		end, last := row_end(f, start)
@@ -85,26 +89,24 @@ row_below :: proc(f: Flow, start: int) -> (below: int, ok: bool) {
 		if !last do return end, true
 	}
 	line := rope.line_of(f.text, start)
-	if line >= last_line(f.text) do return start, false
-	return text_start(f, line + 1), true
+	below = lines_from(f, line, 1)
+	if below <= line do return start, false
+	return text_start(f, below), true
 }
 
 // row_above returns the start of the row before the one that starts at start.
 row_above :: proc(f: Flow, start: int) -> (above: int, ok: bool) {
 	line := rope.line_of(f.text, start)
 	if !f.no_wrap && start > text_start(f, line) do return row_start(f, glyph.prev(f.text, start)), true
-	if line == 0 do return start, false
-	if f.no_wrap do return text_start(f, line - 1), true
-	return row_start(f, rope.line_end(f.text, line - 1)), true
+	above = lines_from(f, line, -1)
+	if above >= line do return start, false
+	return row_start(f, rope.line_end(f.text, above)), true
 }
 
 // rows_from returns the start of the row that is rows below (or, negative,
 // above) the one that starts at start, or the last one there is.
 rows_from :: proc(f: Flow, start, rows: int) -> int {
-	if f.no_wrap {
-		line := clamp(rope.line_of(f.text, start) + rows, 0, last_line(f.text))
-		return text_start(f, line)
-	}
+	if f.no_wrap do return text_start(f, lines_from(f, rope.line_of(f.text, start), rows))
 	at := start
 	for _ in 0 ..< rows do at = row_below(f, at) or_break
 	for left := -rows; left > 0; {
@@ -112,9 +114,10 @@ rows_from :: proc(f: Flow, start, rows: int) -> int {
 		first := text_start(f, line)
 		before := glyph.prev(f.text, at)
 		if at <= first {
-			if line == 0 do break
-			before = rope.line_end(f.text, line - 1)
-			first = text_start(f, line - 1)
+			above := lines_from(f, line, -1)
+			if above >= line do break
+			before = rope.line_end(f.text, above)
+			first = text_start(f, above)
 		}
 		// Rows are only known from the start of their segment, so count them
 		// all once instead of walking there again for each.

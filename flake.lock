@@ -18,6 +18,10 @@
     },
     "root": {
       "inputs": {
+        "nixpkgs": [
+          "term",
+          "nixpkgs"
+        ],
         "term": "term"
       }
     },

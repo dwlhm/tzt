@@ -261,7 +261,7 @@ complete_commands :: proc(t: ^testing.T) {
 	testkit.start(&k)
 	defer testkit.stop(&k)
 
-	noop := editor.Command{run = proc(_: ^editor.Editor, _: rawptr, _: string, _: bool) {}}
+	noop := editor.Command{description = "nothing", run = proc(_: ^editor.Editor, _: rawptr, _: string, _: bool) {}}
 	for name in ([]string{"zeta-one", "zeta-other", "zulu", "yé", "yè"}) do editor.add_command(&k.e, name, noop)
 
 	expect_completion(t, &k, "zu", "zulu")

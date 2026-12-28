@@ -10,6 +10,7 @@ Satu prinsip utamanya: **semuanya adalah teks di dalam buffer**—file kode, fol
 3. **[Folder, Split, Buffer, LSP & Syntax](guide/workspace.md)** — File manager berbasis buffer (`-`), split window & resize (`:sp`/`:vsp`, `Ctrl-w >/< /+/- /=`), manajemen buffer (`:ls`/`:b`/`:bd`), fitur IDE/LSP (`gd`, `ga`, `:fmt`, popup completion, semantic tokens), dan custom syntax `.conf` + `scripts/ts2tzt.py`.
 4. **[Git di `tzt`](git.md)** — Status & staging (`gs`), riwayat commit (`gh`), diff, dan kelola branch (`:Gbranch`).
 5. **[Custom CLI Sources](sources.md)** — Menambahkan sumber data CLI sendiri sebagai buffer.
+6. **[Coding Agent](agent.md)** — Ngobrol dengan coding agent (ACP) sebagai buffer, kirim konteks (`Ctrl-g s`), jawab izin (`Ctrl-g p`), review & undo perubahan per giliran (`Ctrl-g r` / `Ctrl-g u`).
 
 ---
 
@@ -24,6 +25,8 @@ Edit Kode       :  daf/dif (fungsi)  dac/dic (type)  dao/dio (if/for)  daa/cia (
 Visual Expand   :  v lalu + / - (expand / shrink seleksi struktural bertahap)
 Shell & Filter  :  :!cmd (output buffer)   :r !cmd (sisip)   !ip sort (pipe filter)
 Cari & Pilih    :  /pola (file)   Ctrl-p / :pick (fuzzy file)   :find   :grep
+Hasil Cari      :  g/ (grep)   g* (kata ini)   ]q [q (hasil lain)   gb (daftar)   gF (saring)
+Cari Perintah   :  :commands   :keys   :recent (file terakhir)
 Autocomplete    :  Otomatis muncul saat ketik (Tab terima, ↑/↓ pilih) atau Ctrl-n/p; :set auto-complete auto|manual|off
 Navigasi Proyek :  - (folder)     gs (Git status)   gh (Git log)   Ctrl-^ (file lalu)
 Opsi Cepat      :  :set tab-width 4   :set expandtab on   :set relative-number on   :set wrap off

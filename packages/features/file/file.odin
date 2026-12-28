@@ -8,6 +8,7 @@ import "core:path/filepath"
 import "core:strings"
 import "core:sys/darwin"
 import "core:sys/posix"
+import "tzt:diff"
 import "tzt:disk"
 import "tzt:editor"
 import "tzt:layout"
@@ -23,8 +24,20 @@ State :: struct {
 	no_final_break: bool, // the file was read without a final newline
 }
 
-add :: proc(e: ^editor.Editor) {
-	append(&e.sources, editor.Source{load = load, save = save, forget = forget})
+// READ_TRIES is how often a file that changes under the reader is read before
+// it is shown as it is.
+@(private)
+READ_TRIES :: 3
+
+add :: proc(e: ^editor.Editor) -> ^Files {
+	append(&e.sources, editor.Source{load = load, save = save, forget = forget, stamp = stamp})
+	return _add_outside(e)
+}
+
+@(private)
+stamp :: proc(raw: rawptr) -> u64 {
+	state := (^State)(raw)
+	return disk.stamp(state.identity) if state != nil && state.exists else 0
 }
 
 @(private)
@@ -39,6 +52,7 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 	if fd < 0 {
 		if posix.errno() == .ENOENT {
 			out.state = new(State)
+			out.absent = true
 			out.message = fmt.aprintf("%s: new file", filepath.base(path))
 			return .Loaded
 		}
@@ -56,13 +70,37 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 		out.message = fmt.aprintf("%s: not a regular file", path)
 		return .Failed
 	}
-	text, ok := _read(fd, &out.pool)
-	if !ok {
-		out.message = disk.problem(filepath.base(path))
-		return .Failed
+	text: ^rope.Node
+	for try := 1; ; try += 1 {
+		ok: bool
+		text, ok = _read(fd, &out.pool)
+		after: posix.stat_t
+		if ok do ok = posix.fstat(fd, &after) == .OK
+		if !ok {
+			out.message = disk.problem(filepath.base(path))
+			rope.release(&out.pool, text)
+			return .Failed
+		}
+		if disk.identity(after) == disk.identity(info) do break
+		// It was written meanwhile, so this may be half of the old text and half
+		// of the new one.
+		if out.again {
+			out.message = fmt.aprintf("%s is still being written", filepath.base(path))
+			rope.release(&out.pool, text)
+			return .Failed
+		}
+		// Something that never stops growing can still be opened. It keeps the
+		// identity from before, so saving it is refused until it is read again.
+		if try == READ_TRIES do break
+		rope.release(&out.pool, text)
+		info = after
+		if posix.lseek(fd, 0, .SET) != 0 {
+			out.message = disk.problem(filepath.base(path))
+			return .Failed
+		}
 	}
 	out.text = text
-	out.state = new_clone(State{exists = true, identity = disk.identity(info), no_final_break = _lacks_final_break(text)})
+	out.state = new_clone(State{exists = true, identity = disk.identity(info), no_final_break = diff.lacks_final_break(text)})
 	out.message = _summary(path, out.text)
 	return .Loaded
 }
@@ -87,12 +125,6 @@ _read :: proc(fd: posix.FD, pool: ^rope.Pool) -> (text: ^rope.Node, ok: bool) {
 		}
 		rope.builder_append(&b, piece[:got])
 	}
-}
-
-@(private)
-_lacks_final_break :: proc(text: ^rope.Node) -> bool {
-	last, _ := rope.chunk_at(text, rope.length(text) - 1)
-	return len(last) > 0 && last[len(last) - 1] != '\n'
 }
 
 @(private)
@@ -170,10 +202,18 @@ _replace :: proc(s: ^editor.Save, state: ^State, path: string, exists: bool, inf
 		if !disk.write_all(fd, chunk[at - start:]) do return disk.problem(filepath.base(path))
 		at = start + len(chunk)
 	}
-	if !state.no_final_break && _lacks_final_break(s.text) {
+	if !state.no_final_break && diff.lacks_final_break(s.text) {
 		if !disk.write_all(fd, {'\n'}) do return disk.problem(filepath.base(path))
 	}
 	if !disk.sync(fd) do return disk.problem(filepath.base(path))
+	// Writing and syncing took a while: look again before the old file goes.
+	if !s.force {
+		now: posix.stat_t
+		still := posix.stat(disk.c_path(path), &now) == .OK
+		if refusal := _refusal(state, still, now); refusal != "" {
+			return fmt.aprintf("%s %s (:w! saves anyway)", filepath.base(path), refusal)
+		}
+	}
 	if posix.rename(c_temporary, disk.c_path(path)) != 0 do return disk.problem(filepath.base(path))
 	placed = true
 	if posix.fstat(fd, info) != .OK do return disk.problem(filepath.base(path))

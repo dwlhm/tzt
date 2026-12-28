@@ -8,7 +8,6 @@ import "tzt:editor"
 import "tzt:rope"
 import "tzt:testkit"
 
-@(private = "file")
 git_exec :: proc(t: ^testing.T, repo: string, args: []string) -> string {
 	argv := make([dynamic]string, 0, len(args) + 1, context.temp_allocator)
 	append(&argv, "git")
@@ -39,7 +38,6 @@ git_exec :: proc(t: ^testing.T, repo: string, args: []string) -> string {
 	return strings.trim_space(string(buf[:]))
 }
 
-@(private = "file")
 init_repo :: proc(t: ^testing.T, name: string) -> string {
 	dir := testkit.scratch(t, name)
 	git_exec(t, dir, {"init", "-b", "main"})
@@ -51,7 +49,6 @@ init_repo :: proc(t: ^testing.T, name: string) -> string {
 	return dir
 }
 
-@(private = "file")
 replace_doc :: proc(k: ^testkit.Kit, content: string) {
 	d := k.e.current
 	editor.insert(&k.e, 0, rope.length(d.text), content)

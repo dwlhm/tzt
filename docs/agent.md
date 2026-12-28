@@ -1,0 +1,133 @@
+# Coding agents in tzt
+
+A conversation with a coding agent is a text buffer. You write a prompt at the
+end of it, `:w` sends it, and the answer comes in as text. tzt speaks the
+[Agent Client Protocol](https://agentclientprotocol.com), version 1, so any
+agent that speaks it too can be used.
+
+## Name an agent
+
+tzt ships with none and starts none by itself. Put a line in
+`~/.config/tzt/config`: a name of your choice, then the command (its words are
+split at blanks; there is no shell).
+
+```text
+agent agy agy acp
+```
+
+The program starts with your first prompt, in the directory tzt was started in,
+and ends when you close the conversation or quit tzt.
+
+## Keys and commands
+
+| Key / Command | What it does |
+| --- | --- |
+| `Ctrl-g g`, `:agent [name]` | Open the conversation. A name is needed when the config has several agents |
+| `:w` (in the conversation) | Send the prompt |
+| `Ctrl-g s`, `:agent-send` | Put the selected lines, or the line at the cursor, in the prompt. In a list or a diff without a selection: all of it. Use the key for a selection: `:` ends it |
+| `:agent-send all` | Put the whole text of the buffer in the prompt |
+| `:agent-send diagnostics` | Put all diagnostics of the file in the prompt |
+| `Ctrl-g p`, `:agent-question` | Show what the agent asks permission for |
+| `Ctrl-g c`, `:agent-cancel` | Stop the answer |
+| `Ctrl-g r`, `:agent-review [turn]` | Show what a turn changed; take parts of it back |
+| `Ctrl-g u`, `:agent-undo [turn]` | Take back all that a turn changed |
+| `:agent-login [method]` | Let the agent log in, if it needs to and offers a way |
+| `Enter` | On a line with `path:line`: go there |
+
+## What is sent
+
+Only the text below the last line `=== you ===` is sent. What is above it is
+history: you may edit it, but it goes nowhere. `:agent-send` sends nothing
+either. It writes its text into the prompt, with the path and the lines, where
+you can read and change it before `:w`. Used while the agent answers, it waits
+for the next prompt.
+
+The agent works with the files on the disk. If other files have unsaved changes,
+`:w` names them and asks first (`:w!` does not ask). Files that the agent reads
+through tzt come with your unsaved changes; the conversation says so.
+
+While the agent answers there is no prompt. What you type meanwhile stays in the
+text and is not sent. New text is added at the end; your cursor only goes along
+if it is on the last line and you are not typing there.
+
+## Questions
+
+When the agent asks for permission, the conversation and the message line say
+so. Nothing opens by itself, so a key that you typed for something else cannot
+answer. `Ctrl-g p` shows what exactly is asked, with the options of the agent.
+`Enter` on the line of an option answers. `Esc` only leaves; the question stays
+open.
+
+tzt never answers yes for you. Stopping the turn, closing the conversation,
+quitting, or the end of the agent is a no.
+
+Some characters are invisible or change the order of others. In what an agent
+says about its tools, such characters are spelled out, for example `<U+202E>`.
+
+**tzt can only ask about what the agent asks about.** An agent is a program with
+your rights. What it does without asking, tzt cannot stop.
+
+## Files
+
+An agent can read and write files through tzt, if it chooses to. Then
+
+- only files in the directory of the conversation count, wherever links lead,
+  and nothing in `.git`;
+- a file with unsaved changes in tzt is not written;
+- a write to a file or directory whose name starts with a dot (`.envrc`,
+  `.vscode/tasks.json`) is asked about first, as it may make other programs run
+  something.
+
+`:agent-cancel` refuses what is still waiting; at most the one write that is
+being done right then gets through. An agent that does not take its answers gets
+no more files until it does, and at most 1000 requests wait.
+
+## Review and undo
+
+In a git repository tzt takes a snapshot before and after each turn. It does not
+touch your index, `HEAD`, branches, stash or files. The contents are kept as
+loose objects in `.git/objects`, which git itself removes after a while.
+
+`:agent-review` shows the difference. Delete the hunks or files that you do not
+want, then `:w`: tzt lists what it is about to do, and `y` takes them back.
+`:agent-undo` does so with the whole turn, including files that were created,
+deleted, renamed, or got another mode. Without a number both mean the last turn
+that changed something and is not taken back.
+
+- All is checked before anything is written. A part that no longer fits, because
+  the file was changed since at that place, is refused, and then nothing at all
+  is taken back. Your changes elsewhere in the file stay.
+- What is replaced or removed goes to tzt's trash first. The message names the
+  directory.
+- What you save **during** a turn cannot be told apart from what the agent
+  writes. Files saved from tzt during the turn are listed before you agree, also
+  those that a save in `[grep]`, a rename, a directory or `git://` changed. A
+  switch of the branch lists the repository. What the command of a provider
+  writes is not known, so it is not listed.
+- A name that changed only in case (`Foo` to `foo`) comes back too. On a disk
+  that takes both for one file they can only be taken back together.
+- While an agent works nothing can be taken back.
+
+The snapshot does **not** cover
+
+- files that git ignores (`.gitignore`), such as build output or `.env`;
+- submodules and repositories inside the repository;
+- files larger than 64 MiB, files that cannot be read, and names with a line
+  break.
+
+Except for ignored files, the conversation names them, also those that the turn
+made. Empty directories that an agent leaves behind stay. A renamed file shows
+as one that is deleted and one that is created. Outside of a git repository the conversation works, but review
+and undo do not. After you close the conversation or quit tzt, its turns can no
+longer be reviewed.
+
+## When something goes wrong
+
+If the agent cannot be started, ends, does not answer the start within a minute,
+or does not stop ten seconds after `:agent-cancel`, the conversation says why,
+with the end of what the program wrote as its error output. A prompt that was
+not sent is there again, as an unsaved change that `:q` does not throw away. The
+next `:w` starts the program anew; it then does not know what was said before.
+
+Conversations are not kept after tzt ends. `:w name` saves one as an ordinary
+file and ends the agent.

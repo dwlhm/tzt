@@ -21,6 +21,17 @@ interactive fuzzy file picking. `:w :q :wq :e name :42 :!cmd :r !cmd :set`,
 with `!` to insist.
 For a complete beginner-friendly guide, see [docs/guide.md](docs/guide.md).
 
+`ys` `cs` `ds`, and `S` on a selection, put brackets, quotes and tags around a
+text, change them and take them away. Brackets and quotes close themselves while
+typing (`set auto-pair off` stops that). `za` `zc` `zo` `zM` `zR` fold blocks.
+`Ctrl-n` in Normal mode selects the word, and again adds a cursor at the next
+match (`q` skips one, `Q` drops the last, Escape leaves one; at most 200).
+
+Snippets come from language servers and from `~/.config/tzt/snippets/<ext>.json`
+in the format of VS Code. `Tab` takes the choice of a popup, else goes to the
+next place of a running snippet, else expands the snippet named before the
+cursor, else indents; `Shift-Tab` goes back.
+
 `-` opens the directory of the current file. There, Enter opens a line, and
 editing the text edits the directory: change a name to rename, copy a line to
 copy, delete a line to move the entry to the trash, write a new line to create
@@ -32,6 +43,31 @@ stage, unstage, discard, or commit) and `gh` opens scoped Git history. `Esc` in
 Normal mode dismisses git and directory buffers back to the previous file.
 See [docs/git.md](docs/git.md) for Git usage and [docs/sources.md](docs/sources.md)
 for writing custom CLI sources (`source <scheme> <command>`).
+
+`:agent` talks to a coding agent in a buffer, with permission questions, review
+and undo of what it changes: [docs/agent.md](docs/agent.md).
+
+`:grep` (`g/`, or `g*` for the word at the cursor) searches the project with
+[ripgrep](https://github.com/BurntSushi/ripgrep), which must be installed, and
+`:find` lists its files; `-- <path or glob>` narrows both. Edit the results of
+`:grep` and `:w` to replace in all files. `]q` `[q` go through the last list,
+`gb` goes back to it, and `gF` filters any buffer without changing it.
+`:recent` lists the files opened last, `:commands` and `:keys` everything tzt
+can do.
+
+Language servers (`:lsp`, or `set lsp-auto on`) run side by side, one for each
+project and language. `gd` goes to a definition, `gr` lists references,
+`:symbols [word]` the symbols of the file or the project, and `:lsp-diag` all
+errors and warnings; in these lists Enter goes to the place. `]d` and `[d` step
+through diagnostics, and typing a call shows its signature.
+
+Signs mark the lines that differ from the git index, `]h` / `[h` walk between
+them, and `:blame` tells who last changed each line, also of unsaved text.
+
+A file that changes outside is loaded again, and `u` brings the old text back.
+Unsaved changes are never touched: the status line says so, `:changes` compares.
+`:session` opens what was open in this directory last time, split the same way;
+with `set session on` that happens whenever tzt is started without a name.
 
 `Ctrl-^` goes back to the previous document. Escape gives up a slow open or search.
 Custom syntax recipes live in `~/.config/tzt/syntax/*.conf` (generate from any

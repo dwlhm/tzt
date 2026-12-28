@@ -16,7 +16,11 @@ foreign import libc "system:System.framework"
 @(default_calling_convention = "c")
 foreign libc {
 	renamex_np :: proc(from, to: cstring, flags: c.uint) -> c.int ---
+	flock      :: proc(fd: posix.FD, operation: c.int) -> c.int ---
 }
+
+@(private)
+LOCK_EX :: 2
 
 @(private)
 RENAME_EXCL :: 0x4
@@ -31,6 +35,16 @@ Identity :: struct {
 
 identity :: proc(s: posix.stat_t) -> Identity {
 	return {s.st_dev, s.st_ino, s.st_size, s.st_mtim}
+}
+
+// stamp makes one number of an identity. It is never 0.
+stamp :: proc(id: Identity) -> u64 {
+	h: u64 = 0xcbf29ce484222325
+	for part in ([5]u64{u64(id.device), u64(id.inode), u64(id.size), u64(id.modified.tv_sec), u64(id.modified.tv_nsec)}) {
+		h = (h ~ part) * 0x9e3779b97f4a7c15
+		h ~= h >> 29
+	}
+	return max(h, 1)
 }
 
 // rename_exclusive never replaces what is at to.
@@ -48,7 +62,7 @@ copy_exclusive :: proc(from, to: string) -> bool {
 @(private)
 F_FULLFSYNC :: posix.FCNTL_Cmd(51)
 
-@(private)
+// With it, writing to a pipe nobody reads fails instead of ending the process.
 F_SETNOSIGPIPE :: posix.FCNTL_Cmd(73)
 
 @(private)
@@ -64,6 +78,31 @@ sync :: proc(fd: posix.FD) -> bool {
 look :: proc(path: string) -> (info: posix.stat_t, ok: bool) {
 	ok = posix.lstat(c_path(path), &info) == .OK
 	return
+}
+
+// real_path follows every link on the way to path. It works for a name that
+// does not exist, as long as its directory does.
+real_path :: proc(path: string, allocator := context.temp_allocator) -> (real: string, ok: bool) {
+	resolved := posix.realpath(c_path(path))
+	if resolved != nil {
+		defer posix.free(rawptr(resolved))
+		return strings.clone(string(resolved), allocator), true
+	}
+	if posix.errno() != .ENOENT do return "", false
+	resolved = posix.realpath(c_path(filepath.dir(path)))
+	if resolved == nil do return "", false
+	defer posix.free(rawptr(resolved))
+	return fmt.aprintf("%s/%s", strings.trim_suffix(string(resolved), "/"), filepath.base(path), allocator = allocator), true
+}
+
+// named tells whether one of paths leads to the file info is about, which may
+// have several names.
+named :: proc(info: posix.stat_t, paths: []string) -> bool {
+	for path in paths {
+		other: posix.stat_t
+		if posix.stat(c_path(path), &other) == .OK && other.st_ino == info.st_ino && other.st_dev == info.st_dev do return true
+	}
+	return false
 }
 
 // c_path is valid until the thread's temporary memory is freed.
@@ -90,6 +129,11 @@ write_all :: proc(fd: posix.FD, bytes: []u8) -> bool {
 	return true
 }
 
+// METADATA_TRIES bounds how often atomic_write starts over because others write
+// the same file.
+@(private)
+METADATA_TRIES :: 20
+
 // atomic_write replaces path via a temporary sibling file, fsync, and rename.
 // Preserves existing file permissions/metadata when path already exists.
 // Returns "" on success, or an allocated error description.
@@ -106,9 +150,18 @@ atomic_write :: proc(path: string, bytes: []u8, tag: string) -> string {
 	mode := posix.mode_t{.IRUSR, .IWUSR} if exists else posix.mode_t{.IRUSR, .IWUSR, .IRGRP, .IWGRP, .IROTH, .IWOTH}
 	fd := posix.open(c_tmp, {.WRONLY, .CREAT, .EXCL, .CLOEXEC}, mode)
 	if fd < 0 do return problem(filepath.base(path))
-	ok := true
-	if exists && darwin.copyfile(c_dst, c_tmp, nil, darwin.COPYFILE_METADATA) != 0 {
-		ok = false
+	ok := !exists
+	for tries := 0; !ok && tries < METADATA_TRIES; tries += 1 {
+		if ok = darwin.copyfile(c_dst, c_tmp, nil, darwin.COPYFILE_METADATA) == 0; ok do break
+		// Copying from a file that another process replaces just then fails; its
+		// successor is as good. With the same file still there it is a real error.
+		reason := posix.errno()
+		now, there := look(path)
+		if !there || identity(now) == identity(existing) {
+			posix.errno(reason)
+			break
+		}
+		existing = now
 	}
 	if ok do ok = write_all(fd, bytes)
 	if ok do ok = sync(fd)
@@ -118,6 +171,26 @@ atomic_write :: proc(path: string, bytes: []u8, tag: string) -> string {
 		return problem(filepath.base(path))
 	}
 	return ""
+}
+
+// lock waits until nobody else holds path, in this process or another, and
+// makes the file if there is none. It is for reading a state file and writing
+// it again as one step; lock a file beside it, as atomic_write replaces the
+// file itself. unlock ends it, and so does the end of the process.
+lock :: proc(path: string) -> (held: posix.FD, problem_text: string) {
+	held = posix.open(c_path(path), {.RDWR, .CREAT, .CLOEXEC}, posix.mode_t{.IRUSR, .IWUSR})
+	if held < 0 do return held, problem(path)
+	for flock(held, LOCK_EX) != 0 {
+		if posix.errno() == .EINTR do continue
+		problem_text = problem(path)
+		posix.close(held)
+		return -1, problem_text
+	}
+	return held, ""
+}
+
+unlock :: proc(held: posix.FD) {
+	posix.close(held)
 }
 
 // state_dir returns XDG_STATE_HOME/tzt/<sub> (falling back to ~/.local/state).

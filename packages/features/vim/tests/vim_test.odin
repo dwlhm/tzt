@@ -297,14 +297,14 @@ auto_indent_preserves_indentation :: proc(t: ^testing.T) {
 	testing.expect_value(t, testkit.text(&k), "    zero\n    one\n")
 }
 
-@(private = "file")
+@(private)
 Edit_Case :: struct {
 	before, keys, after: string,
 	cursor:              int,
 }
 
 // check_edits presses each case's keys, then one u, which must undo them all.
-@(private = "file")
+@(private)
 check_edits :: proc(t: ^testing.T, cases: []Edit_Case, loc := #caller_location) {
 	for c in cases {
 		k: testkit.Kit
@@ -336,6 +336,8 @@ comments_toggle_as_one_step :: proc(t: ^testing.T) {
 		{"a\nb", "9gcc", "// a\n// b", 0},
 		{"  a\n    b\n\n  c\n", "Vjjjgc", "  // a\n  //   b\n\n  // c\n", 0},
 		{"  // a\n  //b\n", "jVkgc", "  a\n  b\n", 0},
+		{"a\nb\nc\n", "Vgc", "// a\nb\nc\n", 0},
+		{"a\nb\nc\n", "Vjgc", "// a\n// b\nc\n", 0},
 		{"  // a\n\n  b\n", "Vjjgc", "  // // a\n\n  // b\n", 0},
 		{"\ta\n\t\tb\n", "vjgc", "\t// a\n\t// \tb\n", 0},
 		{"ab\ncd\n", "\x16jgc", "// ab\n// cd\n", 0},
@@ -466,7 +468,7 @@ blocks_change_as_one_step :: proc(t: ^testing.T) {
 	}
 }
 
-@(private = "file")
+@(private)
 layer :: proc(d: ^editor.Document, name: string) -> []editor.Span {
 	for l in d.layers do if l.name == name && l.version == d.version do return l.spans[:]
 	return nil

@@ -14,7 +14,7 @@ package provider
 //   parent <uri-or-path>
 //   message <status-line>
 //   readonly
-//   follow <0-based-line> <target-path-or-uri> [<0-based-target-line>]
+//   follow <0-based-line> <target-path-or-uri> [<0-based-target-line> [<0-based-byte-in-it>]]
 //   ---
 //   <buffer text...>
 
@@ -25,6 +25,7 @@ import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:sys/posix"
+import "core:unicode/utf8"
 import "tzt:disk"
 import "tzt:editor"
 import "tzt:jobs"
@@ -36,8 +37,9 @@ Provider :: struct {
 
 @(private)
 Target :: struct {
-	path: string,
-	line: int,
+	path:   string,
+	line:   int,
+	column: Maybe(int),
 }
 
 @(private)
@@ -66,8 +68,8 @@ add :: proc(e: ^editor.Editor) -> ^Provider {
 		parent      = parent,
 		dismissable = true,
 	})
-	editor.add_command(e, "source-config", {run = _cmd_config, data = p})
-	editor.add_command(e, "open", {run = _cmd_open})
+	editor.add_command(e, "source-config", {run = _cmd_config, data = p, description = "let a program serve a scheme: source-config <scheme> <command>"})
+	editor.add_command(e, "open", {run = _cmd_open, description = "open a path or address; {file}, {dir} and {line} are filled in"})
 	return p
 }
 
@@ -328,24 +330,42 @@ follow :: proc(raw: rawptr, _: string, line: string, line_number: int) -> editor
 	state := (^State)(raw)
 	if state == nil do return {}
 	if t, ok := state.follows[line_number]; ok {
-		return {path = t.path, line = t.line}
+		return {path = t.path, line = t.line, column = t.column}
 	}
-	// Fallback: recognize "path:line" (1-based) on the visible line.
+	// Fallback: recognize "path:line" or "path:line:column" (1-based) on the visible line.
 	vis := strings.trim_space(line[margin(transmute([]u8)line):])
 	if colon := strings.index_byte(vis, ':'); colon > 0 {
 		cand := vis[:colon]
 		rest := vis[colon + 1:]
-		digits := 0
-		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' do digits += 1
-		if digits > 0 {
-			if n, ok := strconv.parse_int(rest[:digits], 10); ok && n >= 1 {
-				if strings.contains_any(cand, " \t") do return {}
-				full := cand if filepath.is_abs(cand) || strings.contains(cand, "://") else fmt.tprintf("%s/%s", strings.trim_suffix(state.cwd, "/"), cand)
-				return {path = full, line = n - 1}
-			}
+		if n, after, ok := _leading_number(rest); ok {
+			if strings.contains_any(cand, " \t") do return {}
+			full := cand if filepath.is_abs(cand) || strings.contains(cand, "://") else fmt.tprintf("%s/%s", strings.trim_suffix(state.cwd, "/"), cand)
+			return {path = full, line = n - 1, column = _column_in(after)}
 		}
 	}
 	return {}
+}
+
+// _leading_number reads the number from 1 that s starts with.
+@(private)
+_leading_number :: proc(s: string) -> (n: int, rest: string, ok: bool) {
+	digits := 0
+	for digits < len(s) && s[digits] >= '0' && s[digits] <= '9' do digits += 1
+	n, ok = strconv.parse_int(s[:digits], 10)
+	return n, s[digits:], ok && n >= 1
+}
+
+// _column_in reads the ":column" that s starts with. A number that goes on as
+// something else, like "7a" or "1.5", is the text of the line.
+@(private)
+_column_in :: proc(s: string) -> Maybe(int) {
+	if !strings.has_prefix(s, ":") do return nil
+	n, rest, ok := _leading_number(s[1:])
+	if !ok do return nil
+	if rest != "" do switch rest[0] {
+	case 'a' ..= 'z', 'A' ..= 'Z', '_', '.', utf8.RUNE_SELF ..= 0xff: return nil
+	}
+	return n - 1
 }
 
 @(private)
@@ -394,16 +414,17 @@ _parse_follow_directive :: proc(state: ^State, val: string) {
 	if sep1 == "" do return
 	line_num, ok_line := strconv.parse_int(line_s, 10)
 	if !ok_line || line_num < 0 do return
-	target_path, sep2, target_line_s := strings.partition(strings.trim_left_space(rest1), " ")
+	target_path, _, place := strings.partition(strings.trim_left_space(rest1), " ")
 	if target_path == "" do return
-	target_line := -1
-	if sep2 != "" {
-		if parsed, ok_t := strconv.parse_int(strings.trim_space(target_line_s), 10); ok_t {
-			target_line = parsed
-		}
+	target := Target{line = -1}
+	line_text, _, column_text := strings.partition(strings.trim_space(place), " ")
+	if parsed, ok_t := strconv.parse_int(line_text, 10); ok_t {
+		target.line = parsed
+		if column, ok_c := strconv.parse_int(strings.trim_space(column_text), 10); ok_c && column >= 0 do target.column = column
 	}
 	if old, existed := state.follows[line_num]; existed do delete(old.path)
-	state.follows[line_num] = {strings.clone(target_path), target_line}
+	target.path = strings.clone(target_path)
+	state.follows[line_num] = target
 }
 
 @(private)

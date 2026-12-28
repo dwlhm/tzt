@@ -1,5 +1,6 @@
 package editor
 
+import "core:fmt"
 import "core:slice"
 import "core:unicode/utf8"
 import "tzt:glyph"
@@ -10,6 +11,7 @@ import "tzt:screen"
 // Gutter is the column left of the text. nil procedures: there is none.
 Gutter :: struct {
 	width: proc(text: ^rope.Node) -> int,
+	// cursor_line is as many lines from line as are shown between them.
 	label: proc(e: ^Editor, line, cursor_line: int, buf: []u8) -> string,
 }
 
@@ -40,7 +42,9 @@ draw :: proc(e: ^Editor) -> []u8 {
 	} else {
 		_sync_active_to_pane(e)
 		_draw_split_node(e, e.root_pane)
-		if e.popup.active do _draw_popup(e)
+		hint_row := _hint_row(e)
+		if hint_row != NO_ROW do _draw_hint(e, hint_row)
+		if e.popup.active do _draw_popup(e, hint_row)
 	}
 	_draw_footer(e)
 	return screen.present(s)
@@ -68,15 +72,37 @@ place :: proc(e: ^Editor, row: int) {
 }
 
 @(private)
-_gutter_width :: proc(e: ^Editor, d: ^Document) -> int {
-	return _gutter_width_for(e, d, e.display.columns)
+SIGN_WIDTH :: 1
+
+// _gutter_for returns how wide the signs and the label next to them are in a
+// pane of cols columns. What would leave too little for the text is left out,
+// the signs first.
+@(private)
+_gutter_for :: proc(e: ^Editor, d: ^Document, cols: int) -> (signs, label: int) {
+	if e.gutter.width != nil do label = e.gutter.width(d.text)
+	if label * 2 >= cols do label = 0
+	if _has_signs(d) && (label + SIGN_WIDTH) * 2 < cols do signs = SIGN_WIDTH
+	return
 }
 
 @(private)
 _gutter_width_for :: proc(e: ^Editor, d: ^Document, cols: int) -> int {
-	if e.gutter.width == nil do return 0
-	width := e.gutter.width(d.text)
-	return width if width * 2 < cols else 0
+	signs, label := _gutter_for(e, d, cols)
+	return signs + label
+}
+
+// _flow_for returns how d falls in a pane of cols columns that shows view.
+@(private)
+_flow_for :: proc(e: ^Editor, d: ^Document, view: ^View, cols: int) -> layout.Flow {
+	_align(d)
+	return {
+		text      = d.text,
+		width     = max(cols - _gutter_width_for(e, d, cols), 1),
+		margin    = d.source.margin,
+		tab_width = e.options.tab_width,
+		no_wrap   = !e.options.wrap,
+		hidden    = &view.hidden.lines if view.hidden != nil else nil,
+	}
 }
 
 @(private)
@@ -88,15 +114,8 @@ _draw_split_node :: proc(e: ^Editor, node: ^Split_Node) {
 		d := node.pane.document
 		is_active := node == e.active_pane
 		view := &d.view if is_active else &node.pane.view
-		left := _gutter_width_for(e, d, rect.cols)
-		f := layout.Flow {
-			text      = d.text,
-			width     = max(rect.cols - left, 1),
-			margin    = d.source.margin,
-			tab_width = e.options.tab_width,
-			no_wrap   = !e.options.wrap,
-		}
-		_draw_text(e, f, view, rect, left, is_active, d)
+		f := _flow_for(e, d, view, rect.cols)
+		_draw_text(e, f, view, rect, _gutter_width_for(e, d, rect.cols), is_active, d)
 		if is_active do node.pane.view = d.view
 		return
 	}
@@ -135,16 +154,18 @@ _reveal :: proc(f: layout.Flow, view: ^View, height: int) {
 	view.top = layout.row_start(f, min(view.top, rope.length(f.text)))
 	at := view.top
 	// A visual row never spans more than one layout segment plus line margin.
+	// Hidden lines take bytes but no rows, so with them bytes say nothing.
 	max_row_bytes := layout.SEGMENT + layout.MARGIN_MAX + 1
+	hides := layout.hidden_len(f.hidden) > 0
 	if row < at {
-		if at - row > height * max_row_bytes {
+		if !hides && at - row > height * max_row_bytes {
 			view.top = layout.rows_from(f, row, -height / 2)
 		} else {
 			view.top = row if layout.rows_from(f, at, -height) <= row else layout.rows_from(f, row, -height / 2)
 		}
 		return
 	}
-	if row - at <= 2 * height * max_row_bytes {
+	if hides || row - at <= 2 * height * max_row_bytes {
 		for distance in 0 ..< 2 * height {
 			if at == row {
 				view.top = layout.rows_from(f, view.top, max(distance - height + 1, 0))
@@ -183,13 +204,27 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	tab_stop := f.tab_width if f.tab_width > 0 else glyph.TAB_STOP
 	start := view.top
 	line := rope.line_of(f.text, start)
-	last_ln := layout.last_line(f.text)
 	line_text_start := layout.text_start(f, line)
+	signs, label := 0, 0
+	if d != nil do signs, label = _gutter_for(e, d, rect.cols)
+	cursor_line_seen := false
 	for row_idx in 0 ..< height {
 		screen_row := rect.row + row_idx
-		if left > 0 && start == line_text_start {
+		if is_active && line == cursor_line {
+			if !cursor_line_seen do e.cursor_rows[0] = screen_row
+			cursor_line_seen = true
+			e.cursor_rows[1] = screen_row
+		}
+		if label > 0 && start == line_text_start {
 			buf: [32]u8
-			_draw_line(e, screen_row, rect.col, e.gutter.label(e, line, cursor_line, buf[:]), e.theme.gutter, text_col)
+			text := e.gutter.label(e, line, line - layout.lines_between(f, cursor_line, line), buf[:])
+			_draw_line(e, screen_row, rect.col + signs, text, e.theme.gutter, text_col)
+		}
+		if signs > 0 && start == line_text_start {
+			if sign, ok := sign_at(d, line); ok {
+				bytes, size := utf8.encode_rune(sign.char)
+				screen.put(&e.display, screen_row, rect.col, string(bytes[:size]), 1, sign.style)
+			}
 		}
 		end, last := layout.row_end(f, start)
 		column := _draw_row(e, &r, view, screen_row, text_col, max_col, start, end, left_col, tab_stop, active_layers[:active_count])
@@ -201,13 +236,26 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		if last && end >= view.selection[0] && end < view.selection[1] && text_col + column < max_col {
 			screen.put(&e.display, screen_row, text_col + column, " ", 1, e.theme.selection)
 		}
+		if last && text_col + column < max_col do for layer in active_layers[:active_count] {
+			i, _ := slice.binary_search_by(layer.spans[:], end, proc(span: Span, at: int) -> slice.Ordering {
+				return .Less if span.start < at else .Greater
+			})
+			if i < len(layer.spans) && layer.spans[i].start == end && layer.spans[i].end == end && layer.spans[i].style.bg != 0 {
+				screen.put(&e.display, screen_row, text_col + column, " ", 1, layer.spans[i].style)
+			}
+		}
+		if last && view.hidden != nil && view.hidden.counted {
+			column = max(_draw_hidden(e, f, line, screen_row, text_col, text_col + column, max_col) - text_col, column)
+		}
 		if last && d != nil do _draw_notes(e, d, line, screen_row, text_col + column, max_col)
 		if !last {
 			start = end
 		} else {
-			if line >= last_ln do break
-			line += 1
-			if f.margin == nil {
+			below := layout.lines_from(f, line, 1)
+			if below <= line do break
+			follows := below == line + 1
+			line = below
+			if f.margin == nil && follows {
 				start = end + 1
 				line_text_start = start
 			} else {
@@ -221,6 +269,23 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 // Blank columns before a line's note.
 @(private)
 NOTE_GAP :: 2
+
+// _draw_hidden says how many lines are hidden below line, behind its text or,
+// where that leaves no room, over its end. It returns the column after that,
+// 0 when it said nothing.
+@(private)
+_draw_hidden :: proc(e: ^Editor, f: layout.Flow, line, row, text_col, column, max_col: int) -> int {
+	index, hidden := layout.hidden_find(f.hidden, line + 1)
+	if !hidden do return 0
+	range := layout.hidden_range(f.hidden, index)
+	if range.first != line + 1 do return 0
+	buf: [48]u8
+	count := range.last - range.first + 1
+	text := fmt.bprintf(buf[:], " ··· %d %s ", count, "line" if count == 1 else "lines")
+	at := min(column + NOTE_GAP - 1, max_col - utf8.rune_count(text))
+	if at < text_col do return 0
+	return _draw_line(e, row, at, text, e.theme.gutter, max_col)
+}
 
 // _draw_notes draws what the current note layers say about line from column on.
 @(private)
@@ -305,12 +370,23 @@ _draw_row :: proc(
 }
 
 @(private)
-_draw_popup :: proc(e: ^Editor) {
+_draw_popup :: proc(e: ^Editor, hint_row: int) {
 	p := &e.popup
 	if !p.active || len(p.items) == 0 do return
 	s := &e.display
 	avail_rows := max(s.rows - FOOTER, 1)
 	visible := min(len(p.items), min(p.max_rows, avail_rows))
+	// A box at the cursor goes below it, or above it where it fits better.
+	above, below := s.cursor.row, s.cursor.row + 1
+	if hint_row != NO_ROW {
+		if hint_row > s.cursor.row {
+			below = hint_row + 1
+		} else {
+			above = hint_row
+		}
+	}
+	upwards := visible > avail_rows - below && above > avail_rows - below
+	if p.anchor == .Cursor do visible = min(visible, above if upwards else avail_rows - below)
 	if visible <= 0 do return
 
 	top_item := 0
@@ -326,12 +402,7 @@ _draw_popup :: proc(e: ^Editor) {
 			max_len = max(max_len, len(p.items[i]) + 2)
 		}
 		width = min(max_len, min(48, s.columns))
-		below := s.cursor.row + 1
-		if below + visible <= avail_rows {
-			start_row = below
-		} else {
-			start_row = max(s.cursor.row - visible, 0)
-		}
+		start_row = above - visible if upwards else below
 		start_col = clamp(s.cursor.column, 0, max(s.columns - width, 0))
 	}
 

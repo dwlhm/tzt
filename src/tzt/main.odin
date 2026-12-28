@@ -21,17 +21,22 @@ main :: proc() {
 		fmt.eprintln("tzt: could not start")
 		os.exit(1)
 	}
-	all.add(&e)
+	features := all.add(&e)
+	all.begin(features, named = len(os.args) == 2)
 	if len(os.args) == 2 do editor.open(&e, os.args[1])
 
 	// The process ends here, so a job that hangs on a dead disk is left behind.
-	switch host.run(&e) {
+	how := host.run(&e)
+	editor.abandon(&e)
+	switch how {
 	case .Done:
+		if problem := all.leave(features); problem != "" do fmt.eprintln("tzt:", problem)
 	case .No_Terminal:
 		fmt.eprintln("tzt: needs a terminal")
 		os.exit(1)
 	case .Hung_Up:
-		all.recover(&e)
+		all.recover(&e) // first: it holds what nothing else does
+		if problem := all.leave(features); problem != "" do fmt.eprintln("tzt:", problem)
 		os.exit(1)
 	}
 }

@@ -12,22 +12,34 @@ BUFFER_NAME :: "[buffers]"
 
 @(private)
 List_State :: struct {
-	docs: [dynamic]^editor.Document,
+	e:    ^editor.Editor,
+	docs: [dynamic]u64, // ids: the list stays when a document is closed
 }
 
-add :: proc(e: ^editor.Editor) {
-	cmds := [?]struct {
-		name: string,
-		run:  proc(e: ^editor.Editor, data: rawptr, arguments: string, force: bool),
-	} {
-		{"ls", list},
-		{"buffers", list},
-		{"b", switch_to},
-		{"buffer", switch_to},
-		{"bd", close},
-		{"bdelete", close},
-	}
-	for c in cmds do editor.add_command(e, c.name, {run = c.run})
+Buffers :: struct {
+	recent: Recent,
+	job:    ^Recent_Job, // nil when none runs
+}
+
+add :: proc(e: ^editor.Editor) -> ^Buffers {
+	b := new(Buffers)
+	editor.add_commands(e, b, COMMANDS)
+	editor.add_hook(e, {on_open = _opened, on_save = _opened, data = b})
+	return b
+}
+
+@(private)
+COMMANDS :: editor.Commands {
+	{"ls buffers: list the open buffers", list},
+	{"b buffer: go to a buffer by number or part of its name", switch_to},
+	{"bd bdelete: close this buffer or the one named", close},
+	{"recent: list the files that were open last, in other sessions too", _cmd_recent},
+}
+
+remove :: proc(b: ^Buffers) {
+	if b.job != nil do b.job.buffers = nil
+	_free_paths(&b.recent.opened)
+	free(b)
 }
 
 @(private)
@@ -45,22 +57,23 @@ follow :: proc(state: rawptr, _: string, line: string, _: int) -> editor.Follow_
 	num_str, _, _ := strings.partition(line, " ")
 	idx, ok := strconv.parse_int(num_str, 10)
 	if !ok || idx < 1 || idx > len(s.docs) do return {}
-	return {document = s.docs[idx - 1], line = -1}
+	return {document = editor.document_of_id(s.e, s.docs[idx - 1]), line = -1}
 }
 
 @(private)
 list :: proc(e: ^editor.Editor, _: rawptr, _: string, _: bool) {
 	editor.new_scratch(e, BUFFER_NAME, {}, nil, nil)
 	state := new(List_State)
+	state.e = e
 	b := strings.builder_make(context.temp_allocator)
 	for doc, i in e.documents {
-		append(&state.docs, doc)
+		append(&state.docs, doc.id)
 		name := doc.path if doc.path != "" else "[new]"
 		mod := " [+]" if editor.modified(doc) else ""
 		if i > 0 do strings.write_byte(&b, '\n')
 		fmt.sbprintf(&b, "%d  %s%s", i + 1, name, mod)
 	}
-	editor.new_scratch(e, BUFFER_NAME, {forget = forget, follow = follow}, state, b.buf[:])
+	editor.new_scratch(e, BUFFER_NAME, {forget = forget, follow = follow, dismissable = true}, state, b.buf[:])
 }
 
 @(private)

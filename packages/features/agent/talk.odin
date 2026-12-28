@@ -1,0 +1,468 @@
+package agent
+
+// The conversation as a document, and the turns in it.
+//
+// While a turn runs its text is only added to, so nothing that is typed or
+// remembered elsewhere moves. The next prompt gets its marker when the turn is
+// over. All above that marker is history: it is never sent.
+
+import "core:fmt"
+import "core:strings"
+import "core:sync"
+import "tzt:editor"
+import "tzt:jobs"
+import "tzt:rope"
+import "tzt:rpc"
+
+@(private)
+YOU :: "you"
+
+// MARKER stands above the prompt.
+@(private)
+MARKER :: "=== " + YOU + " ==="
+
+@(private)
+MARK_LAYER :: "agent"
+
+// TOOL_LINES is how much of the output of a tool is written down.
+@(private)
+TOOL_LINES :: 40
+
+@(private)
+Voice :: enum {
+	None,
+	Said,
+	Thought,
+	Work,
+}
+
+// Area is where the prompt is, for the save, which runs on another thread. It
+// belongs to the document.
+@(private)
+Area :: struct {
+	e:         ^editor.Editor, // set together with above
+	name, cwd: string,
+	mutex:     sync.Mutex, // for all below
+	at:        int, // the prompt starts here; -1: there is none now
+	above:     ^rope.Node, // the text then, of which all before at is history
+	prompt:    string, // what was saved
+	message:   string, // that as the inside of a JSON string
+}
+
+@(private)
+_forget_area :: proc(state: rawptr) {
+	area := (^Area)(state)
+	if area.above != nil do rope.release(&area.e.pool, area.above)
+	delete(area.name)
+	delete(area.cwd)
+	delete(area.prompt)
+	delete(area.message)
+	free(area)
+}
+
+// _prompt_start returns where the prompt starts in text. When the history was
+// edited it is below the last marker. -1: there is none.
+@(private)
+_prompt_start :: proc(area: ^Area, text: ^rope.Node) -> int {
+	if area.at < 0 do return -1
+	if _same_start(area.above, text, area.at) do return area.at
+	line := "\n" + MARKER + "\n"
+	whole := string(rope.read(text, 0, make([]u8, rope.length(text), context.temp_allocator)))
+	at := strings.last_index(whole, line)
+	return at + len(line) if at >= 0 else -1
+}
+
+@(private)
+_same_start :: proc(a, b: ^rope.Node, size: int) -> bool {
+	if rope.length(a) < size || rope.length(b) < size do return false
+	for at := 0; at < size; {
+		x, x_start := rope.chunk_at(a, at)
+		y, y_start := rope.chunk_at(b, at)
+		x, y = x[at - x_start:], y[at - y_start:]
+		count := min(len(x), len(y), size - at)
+		if string(x[:count]) != string(y[:count]) do return false
+		at += count
+	}
+	return true
+}
+
+// _save_prompt takes the prompt out of the text. It is sent by _begin_turn, on
+// the owner's thread, once the person agreed that the agent does not see what
+// is not saved.
+@(private)
+_save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
+	area := (^Area)(s.state)
+	sync.lock(&area.mutex)
+	defer sync.unlock(&area.mutex)
+	if area.at < 0 {
+		s.message = fmt.aprintf("%s is still at work (:agent-cancel stops it)", area.name)
+		return .Failed
+	}
+	start := _prompt_start(area, s.text)
+	if start < 0 {
+		s.message = strings.clone("The line \"" + MARKER + "\" is gone. Write it above what is to be sent")
+		return .Failed
+	}
+	size := rope.length(s.text) - start
+	prompt := strings.trim_space(string(rope.read(s.text, start, make([]u8, size, context.temp_allocator))))
+	if prompt == "" {
+		s.message = strings.clone("There is nothing to send below \"" + MARKER + "\"")
+		return .Failed
+	}
+	if len(prompt) > rpc.MAX_MESSAGE_BYTES / 2 {
+		s.message = fmt.aprintf("The prompt is too long: %d bytes", len(prompt))
+		return .Failed
+	}
+	b := strings.builder_make(context.temp_allocator)
+	for path in s.unsaved do if strings.has_prefix(path, "/") do fmt.sbprintf(&b, "  %s\n", path)
+	if strings.builder_len(b) > 0 && !s.force {
+		plan := fmt.tprintf(
+			"Send this to %s although these files have unsaved changes?\n\n%s\nThe agent works with the files on the disk, so it may not see those changes.\nWhat it writes to them through tzt is refused.\n",
+			area.name, strings.to_string(b),
+		)
+		if plan != s.agreed {
+			s.plan = strings.clone(plan)
+			return .Needs_Consent
+		}
+	}
+	delete(area.prompt)
+	delete(area.message)
+	area.prompt, area.message = strings.clone(prompt), rpc.escape(prompt, context.allocator)
+	s.message = strings.clone("")
+	return .Saved
+}
+
+// _put adds text to the conversation. Between turns that would end up in the
+// prompt, so it waits for the next one.
+@(private)
+_put :: proc(t: ^Talk, text: string) {
+	if text == "" do return
+	if _turn(t) == nil {
+		strings.write_string(&t.late, text)
+		return
+	}
+	_append(t, text)
+}
+
+@(private)
+_append :: proc(t: ^Talk, text: string) {
+	d := _document(t)
+	if d == nil do return
+	e := t.a.e
+	// The cursor stays where the person types.
+	follow := d.state == t.touched && !(e.current == d && e.mode == editor.INSERT)
+	editor.append_text(e, d, text, follow)
+	t.at_start = text[len(text) - 1] == '\n'
+}
+
+@(private)
+_put_line :: proc(t: ^Talk, format: string, arguments: ..any) {
+	if !t.at_start do _put(t, "\n")
+	_put(t, fmt.tprintf(format, ..arguments))
+	_put(t, "\n")
+}
+
+// _speak starts a paragraph when somebody else speaks than before.
+@(private)
+_speak :: proc(t: ^Talk, voice: Voice) {
+	if t.voice == voice do return
+	if !t.at_start do _put(t, "\n")
+	if t.voice != .None do _put(t, "\n")
+	t.voice = voice
+	if voice == .Thought do _put(t, "(thinking) ")
+}
+
+// _put_mark adds a line that stands out.
+@(private)
+_put_mark :: proc(t: ^Talk, line: string) {
+	d := _document(t)
+	if d == nil do return
+	if !t.at_start do _append(t, "\n")
+	_append(t, "\n")
+	start := rope.length(d.text)
+	_append(t, fmt.tprintf("%s\n", line))
+	append(&t.marks, editor.Span{start, start + len(line), t.a.e.theme.keyword})
+	editor.set_spans(d, MARK_LAYER, d.version, t.marks[:])
+}
+
+// _color keeps the markers apart from the rest while the prompt is typed. They
+// are above it, so they have not moved.
+@(private)
+_color :: proc(t: ^Talk, d: ^editor.Document) {
+	at := t.area.at
+	if at < 0 || at > rope.length(d.text) || d.view.cursor < at do return
+	line: [len(MARKER) + 1]u8
+	if at >= len(line) && string(rope.read(d.text, at - len(line), line[:])) == MARKER + "\n" {
+		editor.set_spans(d, MARK_LAYER, d.version, t.marks[:])
+	}
+}
+
+// _show_prompt opens the next prompt, with what is waiting for it. text is one
+// that was not sent after all.
+@(private)
+_show_prompt :: proc(t: ^Talk, text: string) {
+	d := _document(t)
+	if d == nil do return
+	_put_mark(t, MARKER)
+	at := rope.length(d.text)
+	b := strings.builder_make(context.temp_allocator)
+	if text != "" do fmt.sbprintf(&b, "%s\n", text)
+	for context_text in t.next {
+		strings.write_string(&b, context_text)
+		delete(context_text)
+	}
+	clear(&t.next)
+	if strings.builder_len(b) > 0 do editor.mark_modified(d)
+	strings.write_string(&b, "\n")
+	sync.lock(&t.area.mutex)
+	t.area.e = t.a.e
+	if t.area.above != nil do rope.release(&t.a.e.pool, t.area.above)
+	t.area.above, t.area.at = rope.retain(d.text), at
+	sync.unlock(&t.area.mutex)
+	_append(t, strings.to_string(b))
+	t.voice = .None
+}
+
+// _begin_turn sends what _save_prompt took, as soon as the agent is ready and
+// there is a snapshot.
+@(private)
+_begin_turn :: proc(t: ^Talk) {
+	a, d := t.a, _document(t)
+	if editor.modified(d) {
+		editor.fail(a.e, "Not sent: the prompt was changed meanwhile. :w sends it")
+		return
+	}
+	if _taking_back(a) {
+		editor.mark_modified(d)
+		editor.fail(a.e, "Not sent: changes are being taken back. :w sends it")
+		return
+	}
+	turn := new(Turn)
+	turn.number = len(t.turns) + 1
+	area := t.area
+	sync.lock(&area.mutex)
+	area.at = -1
+	rope.release(&a.e.pool, area.above)
+	area.above = nil
+	turn.prompt, turn.message = area.prompt, area.message
+	area.prompt, area.message = "", ""
+	sync.unlock(&area.mutex)
+	for other in a.talks do if theirs := _turn(other); theirs != nil {
+		theirs.company, turn.company = true, true
+	}
+	append(&t.turns, turn)
+	delete(a.last)
+	a.last = strings.clone(t.name)
+	t.touched = d.state
+	last: [1]u8
+	t.at_start = string(rope.read(d.text, rope.length(d.text) - 1, last[:])) == "\n"
+	t.voice, t.garbled = .None, 0
+	delete(t.plan)
+	t.plan = ""
+	_put_mark(t, fmt.tprintf("=== %s ===", t.name))
+	if strings.builder_len(t.late) > 0 {
+		_put_line(t, "(said since the last turn)\n%s", strings.to_string(t.late))
+		strings.builder_reset(&t.late)
+	}
+	lines := strings.count(turn.prompt, "\n") + 1
+	editor.say(a.e, "Sent %d %s to %s", lines, "line" if lines == 1 else "lines", t.name)
+	_block_reviews(a)
+	_take_snapshot(t)
+	_advance(t)
+}
+
+// _advance does the next thing that the turn needs before it can be sent.
+@(private)
+_advance :: proc(t: ^Talk) {
+	defer _tell(t)
+	turn := _turn(t)
+	if turn == nil || turn.phase != .Preparing do return
+	switch t.state {
+	case .Off:
+		_start(t)
+	case .Connected:
+		_open_session(t)
+	case .Starting, .Opening:
+	case .Ready:
+		if !turn.photographed do return
+		turn.phase = .Running
+		_ask(t, .Prompt, "session/prompt", fmt.tprintf(
+			`{{"sessionId":"%s","prompt":[{{"type":"text","text":"%s"}}]}}`, rpc.escape(t.session), turn.message,
+		))
+		delete(turn.message)
+		turn.message = ""
+	}
+}
+
+// _tell says in the status line what the conversation waits for.
+@(private)
+_tell :: proc(t: ^Talk) {
+	d := _document(t)
+	if d == nil do return
+	notice := ""
+	if turn := _turn(t); turn != nil do switch turn.phase {
+	case .Preparing: notice = "starting" if turn.photographed else "taking a snapshot"
+	case .Running: notice = "answering"
+	case .Cancelling: notice = "stopping"
+	case .Settling: notice = "looking at what changed"
+	case .Over:
+	}
+	for q in t.a.questions do if q.talk == t do notice = "asks permission, Ctrl-g p"
+	editor.set_notice(d, notice)
+}
+
+// _end_turn is for when no more comes for it. A prompt that was never sent
+// goes back into the next one.
+@(private)
+_end_turn :: proc(t: ^Talk) {
+	turn := _turn(t)
+	if turn == nil do return
+	_end_questions(t, "the turn is over")
+	_drop_files(t)
+	if turn.phase == .Cancelling do _expect_nothing(t)
+	if turn.phase == .Preparing || turn.before == "" {
+		_close_turn(t, turn.prompt if turn.phase == .Preparing else "")
+		return
+	}
+	turn.phase = .Settling
+	if t.filing == nil do _take_snapshot(t) // else _file_done does, so that a last write is in it
+	_tell(t)
+}
+
+@(private)
+_close_turn :: proc(t: ^Talk, again: string) {
+	SHOWN :: 5
+	turn := _turn(t)
+	if len(turn.changes) > 0 {
+		t.voice = .None
+		_put_line(t, "\n[%d %s changed. :agent-review shows it, :agent-undo takes it back]", len(turn.changes), "file" if len(turn.changes) == 1 else "files")
+		for change, i in turn.changes {
+			if i == SHOWN {
+				_put_line(t, "  and %d more", len(turn.changes) - SHOWN)
+				break
+			}
+			_put_line(t, "  %s/%s:1", strings.trim_suffix(turn.root, "/"), _clone_visible(change.path, context.temp_allocator))
+		}
+	}
+	for tool in t.tools do _free_tool(tool)
+	clear(&t.tools)
+	touched := t.touched
+	d := _document(t)
+	if d != nil && d.state != touched do _put_line(t, "[what was typed above while %s answered was not sent]", t.name)
+	_show_prompt(t, again)
+	turn.phase = .Over
+	_tell(t)
+	_block_reviews(t.a)
+	if e := t.a.e; again == "" && e.current != d && !e.prompt.active && !e.message.error do editor.say(e, "%s is done (Ctrl-g g)", t.name)
+}
+
+@(private)
+_cmd_cancel :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
+	t := _talk_here((^Agent)(data))
+	turn := _turn(t) if t != nil else nil
+	if turn == nil {
+		editor.fail(e, "No agent is answering")
+		return
+	}
+	switch turn.phase {
+	case .Preparing:
+		if t.taking != nil do sync.atomic_store(&t.taking.cancelled, true)
+		_put_line(t, "[not sent]")
+		_end_turn(t)
+		editor.say(e, "Not sent")
+	case .Running:
+		turn.phase = .Cancelling
+		_notify(t, "session/cancel", fmt.tprintf(`{{"sessionId":"%s"}}`, rpc.escape(t.session)))
+		_end_questions(t, "the turn was stopped")
+		_drop_files(t)
+		_expect_within(t, t.a.cancel_ms)
+		editor.say(e, "Asked %s to stop", t.name)
+		_tell(t)
+	case .Cancelling:
+		editor.say(e, "%s was asked to stop already", t.name)
+	case .Settling, .Over:
+		editor.say(e, "%s has stopped already", t.name)
+	}
+}
+
+// Snapshot_Job takes the snapshot of a turn: before it when it is preparing,
+// after it when it is settling.
+@(private)
+Snapshot_Job :: struct {
+	e:         ^editor.Editor,
+	talk:      ^Talk, // nil: the conversation is gone
+	snapshot:  ^Snapshot,
+	directory: string,
+	turn:      int,
+	after:     bool,
+	cancelled: bool, // atomic
+	problem:   string,
+	changes:   []Change,
+	unknown:   []string,
+}
+
+@(private)
+_take_snapshot :: proc(t: ^Talk) {
+	if t.taking != nil do return // one that nobody needs; _snapshot_done takes the next
+	turn := _turn(t)
+	job := new(Snapshot_Job)
+	job.e, job.talk, job.snapshot = t.a.e, t, t.snapshot
+	job.directory = strings.clone(t.cwd)
+	job.turn, job.after = turn.number, turn.phase == .Settling
+	t.taking = job
+	jobs.start(&t.a.e.jobs, job, proc(data: rawptr) {
+		job := (^Snapshot_Job)(data)
+		compared: Compared
+		job.problem = _take(job.snapshot, job.directory, &job.cancelled, &compared if job.after else nil)
+		job.changes, job.unknown = compared.changes, compared.unknown
+	}, _snapshot_done)
+}
+
+@(private)
+_snapshot_done :: proc(data: rawptr) {
+	job := (^Snapshot_Job)(data)
+	defer {
+		delete(job.directory)
+		delete(job.problem)
+		_free_changes(job.changes)
+		_delete_all(job.unknown)
+		free(job)
+	}
+	t := job.talk
+	if t == nil {
+		_free_snapshot(job.snapshot)
+		free(job.snapshot)
+		return
+	}
+	t.taking = nil
+	turn := _turn(t)
+	if turn == nil || turn.phase == .Over do return
+	if turn.number != job.turn || job.after != (turn.phase == .Settling) {
+		_take_snapshot(t)
+		return
+	}
+	turn.problem, job.problem = job.problem, ""
+	if job.after {
+		if turn.problem != "" {
+			_put_line(t, "\n[what it changed cannot be told: %s]", turn.problem)
+		} else {
+			turn.after = strings.clone(t.snapshot.tree)
+			turn.changes, job.changes = job.changes, nil
+			for line in job.unknown do _put_line(t, "[not covered by the snapshot: %s]", _clone_visible(line, context.temp_allocator))
+			_delete_all(turn.uncovered)
+			turn.uncovered, job.unknown = job.unknown, nil
+		}
+		_close_turn(t, "")
+		return
+	}
+	turn.photographed = true
+	if turn.problem != "" {
+		_put_line(t, "[no snapshot: %s. This turn cannot be reviewed or undone]", turn.problem)
+	} else {
+		turn.root, turn.before = strings.clone(t.snapshot.root), strings.clone(t.snapshot.tree)
+		for path, why in t.snapshot.uncovered {
+			if why != IGNORED do _put_line(t, "[not covered by the snapshot: %s, %s]", _clone_visible(path, context.temp_allocator), why)
+		}
+	}
+	_advance(t)
+}

@@ -30,6 +30,7 @@ setup_tree :: proc(t: ^testing.T, name: string) -> (dir, old_cwd: string) {
 	testkit.write(t, dir, "node_modules/mod.js", "needle in node_modules\n")
 	testkit.write(t, dir, ".ruff_cache/cache.txt", "needle in ruff_cache\n")
 	testkit.write(t, dir, "src/blob.bin", "hdr\x00needle in binary\n")
+	testkit.write(t, dir, ".gitignore", "build\nnode_modules\n.ruff_cache\n.gitignore\n")
 
 	chdir(dir)
 	return dir, old

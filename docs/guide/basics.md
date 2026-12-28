@@ -93,6 +93,19 @@ Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya sec
 | `:set expandtab on\|off` | Pakai spasi saat menekan `Tab` atau indent `>`/`<` |
 | `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
 | `:set wrap on\|off` | Aktifkan *soft-wrap* (`on`, default) atau scroll horizontal (`off`) |
+| `:set auto-pair on\|off` | Kurung dan tanda kutip ditutup otomatis saat mengetik (`on`, default). Lihat [Kurung Otomatis](code-editing.md#kurung-otomatis) |
+
+### Mengganti tombol (`map`)
+
+Baris `map <MODE> <tombol> <pengganti>` di file config selalu menang atas tombol bawaan:
+
+```text
+map INSERT jk <Esc>
+map NORMAL gb :open<Space>blame://{file}<CR>
+```
+
+- Mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`.
+- Nama tombol: `<Esc>` `<CR>` `<Tab>` `<Space>` `<BS>` `<Del>` `<Up>` `<Down>` `<Left>` `<Right>` `<Home>` `<End>` `<PageUp>` `<PageDown>`, `<C-x>` untuk Ctrl, `<C-Space>`, dan `<lt>` untuk karakter `<`.
 
 ---
 

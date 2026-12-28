@@ -4,6 +4,9 @@ package editor
 
 import "core:slice"
 import "core:strings"
+import "core:unicode/utf8"
+import "tzt:buffer"
+import "tzt:glyph"
 import "tzt:screen"
 
 Style :: screen.Style
@@ -26,6 +29,10 @@ Theme :: struct {
 	function:        screen.Style,
 	diag_error:      screen.Style,
 	diag_warn:       screen.Style,
+	sign_add:        screen.Style,
+	sign_change:     screen.Style,
+	sign_delete:     screen.Style,
+	cursor:          screen.Style, // where typing goes, too, beside the terminal's cursor
 }
 
 default_theme :: proc() -> Theme {
@@ -45,6 +52,10 @@ default_theme :: proc() -> Theme {
 		function        = {fg = 5},
 		diag_error      = {fg = 2, attrs = {.Bold, .Underline}},
 		diag_warn       = {fg = 4, attrs = {.Underline}},
+		sign_add        = {fg = 3},
+		sign_change     = {fg = 4},
+		sign_delete     = {fg = 2},
+		cursor          = {fg = 1, bg = 216},
 	}
 }
 
@@ -68,6 +79,10 @@ ROLE_OFFSETS := [?]struct {
 	{"function", offset_of(Theme, function)},
 	{"diag_error", offset_of(Theme, diag_error)},
 	{"diag_warn", offset_of(Theme, diag_warn)},
+	{"sign_add", offset_of(Theme, sign_add)},
+	{"sign_change", offset_of(Theme, sign_change)},
+	{"sign_delete", offset_of(Theme, sign_delete)},
+	{"cursor", offset_of(Theme, cursor)},
 }
 
 theme_role :: proc(t: ^Theme, role: string) -> (^screen.Style, bool) {
@@ -79,6 +94,8 @@ theme_role :: proc(t: ^Theme, role: string) -> (^screen.Style, bool) {
 
 MAX_SPAN_LAYERS :: 16
 
+// Span gives the bytes [start, end) a style. An empty one at the end of a line
+// is one blank there, if its style has a background.
 Span :: struct {
 	start, end: int,
 	style:      screen.Style,
@@ -100,6 +117,19 @@ Note_Layer :: struct {
 	name:    string,
 	version: u64,
 	notes:   [dynamic]Line_Note,
+}
+
+// Sign marks a line in a column of its own, left of the gutter. The column is
+// there only while the document has signs.
+Sign :: struct {
+	line:  int,
+	char:  rune, // one column wide
+	style: screen.Style,
+}
+
+Sign_Layer :: struct {
+	name:  string,
+	signs: [dynamic]Sign,
 }
 
 // set_spans replaces layer's spans on d if version matches d.version.
@@ -156,6 +186,83 @@ clear_notes :: proc(d: ^Document, layer: string) {
 	if i < 0 do return
 	_free_note_layer(&d.notes[i])
 	ordered_remove(&d.notes, i)
+}
+
+// set_signs replaces layer's signs on d if version matches d.version. signs
+// must be sorted by line, at most one for each. Unlike spans they stay after an
+// edit and move with their lines, so the column does not flicker while new ones
+// are worked out. Where layers meet, the one added last is shown.
+set_signs :: proc(d: ^Document, layer: string, version: u64, signs: []Sign) -> bool {
+	if d == nil || version != d.version do return false
+	buf: [glyph.SHAPE_BUFFER]u8
+	for sign, i in signs {
+		assert(i == 0 || signs[i - 1].line < sign.line, "editor: signs are not sorted by line")
+		bytes, size := utf8.encode_rune(sign.char)
+		shape := glyph.shape(bytes[:size], 0, &buf)
+		assert(shape.cells == 1 && !shape.escaped, "editor: a sign is not one column wide")
+	}
+	_align(d)
+	i := _sign_layer(d, layer)
+	if i < 0 {
+		i = len(d.signs)
+		append(&d.signs, Sign_Layer{name = strings.clone(layer)})
+	}
+	clear(&d.signs[i].signs)
+	append(&d.signs[i].signs, ..signs)
+	return true
+}
+
+// clear_signs removes layer from d and frees its storage.
+clear_signs :: proc(d: ^Document, layer: string) {
+	if d == nil do return
+	i := _sign_layer(d, layer)
+	if i < 0 do return
+	delete(d.signs[i].name)
+	delete(d.signs[i].signs)
+	ordered_remove(&d.signs, i)
+}
+
+// sign_at returns the sign shown on line.
+sign_at :: proc(d: ^Document, line: int) -> (sign: Sign, ok: bool) {
+	_align(d)
+	#reverse for layer in d.signs {
+		i, found := slice.binary_search_by(layer.signs[:], line, _sign_order)
+		if found do return layer.signs[i], true
+	}
+	return
+}
+
+@(private)
+_sign_order :: proc(sign: Sign, line: int) -> slice.Ordering {
+	return slice.cmp(sign.line, line)
+}
+
+@(private)
+_has_signs :: proc(d: ^Document) -> bool {
+	for layer in d.signs do if len(layer.signs) > 0 do return true
+	return false
+}
+
+@(private)
+_align_signs :: proc(d: ^Document, change: buffer.Change) {
+	if change.old_end == change.new_end do return
+	for &layer in d.signs {
+		first, _ := slice.binary_search_by(layer.signs[:], min(change.old_end, change.new_end), _sign_order)
+		kept := first
+		for sign in layer.signs[first:] {
+			if sign.line < change.old_end do continue // its line is gone
+			layer.signs[kept] = sign
+			layer.signs[kept].line += change.new_end - change.old_end
+			kept += 1
+		}
+		resize(&layer.signs, kept)
+	}
+}
+
+@(private)
+_sign_layer :: proc(d: ^Document, name: string) -> int {
+	for layer, i in d.signs do if layer.name == name do return i
+	return -1
 }
 
 // _note_layer returns the index of the layer called name, -1 if there is none.

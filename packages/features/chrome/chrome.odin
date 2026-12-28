@@ -21,13 +21,20 @@ MIN_DIGITS :: 3
 status :: proc(e: ^editor.Editor, buf: []u8) -> string {
 	d := e.current
 	line := rope.line_of(d.text, d.view.cursor)
+	note := editor.hidden_note(d.view)
 	return fmt.bprintf(
 		buf,
-		" %s  %s%s%s  %d:%d  %d lines",
+		" %s  %s%s%s%s%s%s%s%s  %d:%d  %d lines",
 		e.mode,
+		// Before the path: a long one would push it off the screen.
+		"[" if d.notice != "" else "",
+		d.notice,
+		"]  " if d.notice != "" else "",
 		d.path if d.path != "" else "[new]",
 		" [+]" if editor.modified(d) else "",
 		" [saving]" if d.saving else "",
+		" " if note != "" else "",
+		note,
 		line + 1,
 		layout.column(editor.flow(e, d), d.view.cursor) + 1,
 		layout.last_line(d.text) + 1,

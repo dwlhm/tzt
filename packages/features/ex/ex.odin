@@ -20,25 +20,32 @@ import "tzt:rope"
 EXPRESSION_LINE_MAX :: 1024 * 1024
 
 add :: proc(e: ^editor.Editor) {
-	editor.add_command(e, "command-line", {run = proc(e: ^editor.Editor, _: rawptr, _: string, _: bool) {
-		editor.ask(e, ":", nil, submit, complete)
-	}})
+	editor.add_command(e, COMMAND_LINE, {
+		description = "open the command line, with the text given",
+		run         = proc(e: ^editor.Editor, _: rawptr, text: string, _: bool) {
+			editor.ask(e, ":", nil, submit, complete, text = text)
+		},
+	})
 	write := editor.Command {
+		description = "save, or save under a name",
 		run = proc(e: ^editor.Editor, _: rawptr, path: string, force: bool) {
 			editor.save(e, path, force)
 		},
 	}
 	quit := editor.Command {
+		description = "end tzt",
 		run = proc(e: ^editor.Editor, _: rawptr, _: string, force: bool) {
 			editor.quit(e, force)
 		},
 	}
 	write_quit := editor.Command {
+		description = "save and end tzt",
 		run = proc(e: ^editor.Editor, _: rawptr, path: string, force: bool) {
 			editor.save(e, path, force, quit = true)
 		},
 	}
 	edit := editor.Command {
+		description = "open a file or directory, or load this one again",
 		run = proc(e: ^editor.Editor, _: rawptr, path: string, force: bool) {
 			if path == "" {
 				editor.reload(e, force)
@@ -55,11 +62,16 @@ add :: proc(e: ^editor.Editor) {
 	editor.add_command(e, "x", write_quit)
 	editor.add_command(e, "e", edit)
 	editor.add_command(e, "edit", edit)
-	read_cmd := editor.Command{run = _cmd_read}
+	read_cmd := editor.Command{run = _cmd_read, description = "insert what a program prints: r !<command>"}
 	editor.add_command(e, "r", read_cmd)
 	editor.add_command(e, "read", read_cmd)
-	editor.add_command(e, "shell-filter", {run = _cmd_shell_filter})
+	editor.add_command(e, "shell-filter", {run = _cmd_shell_filter, description = "put bytes through a program: shell-filter <start> <end> <command>"})
+	editor.add_command(e, "commands", {run = _cmd_commands, description = "list all commands"})
+	editor.add_command(e, "keys", {run = _cmd_keys, description = "list all keys"})
 }
+
+@(private)
+COMMAND_LINE :: "command-line"
 
 @(private)
 submit :: proc(e: ^editor.Editor, _: rawptr, text: string) {
@@ -438,7 +450,7 @@ Shell_Job :: struct {
 	cmd:     string,
 	cwd:     string,
 	stdin:   string,
-	doc:     ^editor.Document,
+	doc:     u64, // its id: it may be closed before the command ends
 	version: u64,
 	start:   int,
 	end:     int,
@@ -484,7 +496,7 @@ _start_shell :: proc(e: ^editor.Editor, cmd: string, mode: Shell_Mode, doc: ^edi
 	job.e = e
 	job.mode = mode
 	job.cmd = strings.clone(cmd)
-	job.doc = doc
+	job.doc = doc.id if doc != nil else 0
 	job.version = version
 	job.start = start
 	job.end = end
@@ -545,17 +557,12 @@ _shell_done :: proc(data: rawptr) {
 		}
 		return
 	}
-	alive := false
-	for d in e.documents do if d == job.doc {
-		alive = true
-		break
-	}
-	if !alive || e.current != job.doc || job.doc.version != job.version {
+	d := editor.document_of_id(e, job.doc)
+	if d == nil || e.current != d || d.version != job.version {
 		editor.fail(e, "Document changed while command ran")
 		return
 	}
 	if job.mode == .Read {
-		d := job.doc
 		out := job.result.stdout
 		if job.start == rope.length(d.text) && job.start > 0 {
 			// Ensure a newline separates the last line from inserted output.

@@ -2,6 +2,7 @@ package config_tests
 
 import "core:fmt"
 import "core:os"
+import "core:strings"
 import "core:testing"
 import "tzt:editor"
 import "tzt:testkit"
@@ -102,6 +103,35 @@ mode_scoping :: proc(t: ^testing.T) {
 	// j moves down, k moves up in NORMAL - should not trigger insert mapping
 	testing.expect(t, k.e.mode == "NORMAL")
 	testing.expect(t, testkit.text(&k) == "one\ntwo\nthree")
+}
+
+@(test)
+a_map_wins_over_registered_keys :: proc(t: ^testing.T) {
+	dir := with_config(t, "config-wins", "map NORMAL gd x\nmap NORMAL <C-w>v $\nmap NORMAL Q <C-w>s\n")
+	defer cleanup(dir)
+
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+
+	testkit.put(&k, "one\ntwo\n")
+	testkit.press(&k, "gd")
+	testing.expect_value(t, testkit.text(&k), "ne\ntwo\n")
+	testkit.press(&k, "\x17v")
+	testing.expect_value(t, editor.pane_count(&k.e), 1)
+	testing.expect_value(t, k.e.current.view.cursor, 1)
+	testkit.press(&k, "gg") // what begins like a map still works
+	testkit.press(&k, "jgg\x17s")
+	testing.expect_value(t, editor.pane_count(&k.e), 2)
+	testkit.press(&k, "Q")
+	testing.expect_value(t, editor.pane_count(&k.e), 3)
+
+	listed := 0
+	for b in k.e.keymap.bindings do if b.kind == .User {
+		listed += 1
+		if b.sequence == "gd" do testing.expect(t, b.mode == editor.NORMAL && b.arguments == "x")
+	}
+	testing.expect_value(t, listed, 3)
 }
 
 @(test)
@@ -243,6 +273,15 @@ set_options_from_config_and_command :: proc(t: ^testing.T) {
 	testkit.press(&k, ":set auto-complete auto\r")
 	testing.expect(t, !k.e.message.error)
 	testing.expect_value(t, k.e.options.auto_complete, editor.Auto_Complete_Mode.Auto)
+
+	// auto-pair is on until it is turned off.
+	testing.expect(t, k.e.options.auto_pair)
+	testkit.press(&k, ":set auto-pair off\r")
+	testing.expect(t, !k.e.options.auto_pair && !k.e.message.error)
+	testkit.press(&k, ":set\r")
+	testing.expect(t, strings.contains(k.e.message.text, "auto-pair=off"), k.e.message.text)
+	testkit.press(&k, ":set auto-pair maybe\r")
+	testing.expect(t, k.e.message.error)
 }
 
 @(test)

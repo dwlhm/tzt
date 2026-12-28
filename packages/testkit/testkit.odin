@@ -7,6 +7,7 @@ import "core:os"
 import "core:strings"
 import "core:sys/posix"
 import "core:testing"
+import "core:time"
 import "tzt:editor"
 import "tzt:features/all"
 import "tzt:keys"
@@ -19,6 +20,9 @@ Kit :: struct {
 }
 
 start :: proc(k: ^Kit, rows := 24, columns := 80) {
+	// Without it, tests would write to the recovery files, sessions and recent
+	// files of the person who runs them.
+	assert(os.get_env("XDG_STATE_HOME", context.temp_allocator) != "", "testkit: XDG_STATE_HOME is not set, see test.sh")
 	ok := editor.init(&k.e)
 	assert(ok)
 	k.features = all.add(&k.e)
@@ -43,6 +47,23 @@ send :: proc(k: ^Kit, bytes: string) {
 press :: proc(k: ^Kit, bytes: string) {
 	send(k, bytes)
 	for k.e.jobs.running > 0 do editor.collect(&k.e, wait = true)
+}
+
+// wait_until lets jobs, processes, watchers and timers go on until done says
+// so. It returns false when that takes too long.
+wait_until :: proc(k: ^Kit, done: proc(k: ^Kit) -> bool, limit := 10 * time.Second) -> bool {
+	begin := time.tick_now()
+	for !done(k) {
+		left := limit - time.tick_since(begin)
+		if left <= 0 do return false
+		pause := i32(left / time.Millisecond) + 1
+		if timer := editor.timeout_ms(&k.e); timer >= 0 do pause = min(pause, timer)
+		poll := posix.pollfd{fd = k.e.jobs.wake[0], events = {.IN}}
+		posix.poll(&poll, 1, pause)
+		editor.collect(&k.e)
+		editor.tick(&k.e)
+	}
+	return true
 }
 
 open :: proc(k: ^Kit, path: string) {

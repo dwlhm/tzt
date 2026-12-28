@@ -24,7 +24,7 @@ def check(ok, what):
 class Terminal:
     """A screen of cells that understands what tzt sends."""
 
-    def __init__(self, args, rows=24, columns=80, env=None):
+    def __init__(self, args, rows=24, columns=80, env=None, cwd=None):
         self.rows, self.columns = rows, columns
         self.raw = bytearray()
         self.master, slave = pty.openpty()
@@ -32,7 +32,7 @@ class Terminal:
         self.before = termios.tcgetattr(slave)
         self.started = time.perf_counter()
         self.process = subprocess.Popen([BINARY, *args], stdin=slave, stdout=slave, stderr=slave,
-                                        start_new_session=True, env={**os.environ, **(env or {})})
+                                        start_new_session=True, env={**os.environ, **(env or {})}, cwd=cwd)
         self.spawned = time.perf_counter()
         self.slave = slave
         # macOS inspects a new binary on its first start, so wait for output.
@@ -208,6 +208,33 @@ with tempfile.TemporaryDirectory() as name:
         t.send(":q!\r"); t.end(); os.close(t.slave); os.close(t.master)
     typical = statistics.median(starts)
     check(typical < STARTUP_MS, f"startup to the file on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS}); spawning took {statistics.median(spawns):.1f}")
+
+    # The same with a session that comes back by itself: two panes and more behind.
+    desk = dir / "desk"
+    desk.mkdir()
+    for i in range(10):
+        (desk / f"f{i}").write_text(source.read_text())
+    on = dir / "session-on"
+    on.write_text("set session on\n")
+    with_session = {**env, "TZT_CONFIG": str(on)}
+    t = Terminal([], env=with_session, cwd=desk)
+    t.settle()
+    for i in range(10):
+        t.send(f":e f{i}\r"); t.settle(0.05)
+    t.send(":vsp f3\r"); t.settle()
+    t.send(":q!\r")
+    check(t.end() == 0 and len(list((dir / "state" / "tzt" / "session").glob("*.session"))) > 0, "leaving saves the session")
+    starts = []
+    for _ in range(20):
+        t = Terminal([], env=with_session, cwd=desk)
+        while b"line_0" in t.raw or t.frame(1.0):
+            if b"line_0" in t.raw:
+                break
+        starts.append((time.perf_counter() - t.spawned) * 1000)
+        t.settle(0.05)
+        t.send(":q!\r"); t.end(); os.close(t.slave); os.close(t.master)
+    typical = statistics.median(starts)
+    check(typical < STARTUP_MS, f"startup to a session on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS})")
 
     # Keys: from write() to the end of the frame that answers it.
     t = Terminal([str(source)], rows=50, columns=160, env=env)

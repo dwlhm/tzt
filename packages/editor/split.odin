@@ -63,6 +63,12 @@ split :: proc(e: ^Editor, vertical: bool) {
 	_layout_panes(e)
 }
 
+// focus_pane moves focus to a leaf of e.root_pane.
+focus_pane :: proc(e: ^Editor, leaf: ^Split_Node) {
+	assert(leaf != nil && leaf.is_leaf, "editor: only a pane can have the focus")
+	_activate_pane(e, leaf)
+}
+
 // focus_direction moves focus to the nearest pane in direction (dx, dy).
 focus_direction :: proc(e: ^Editor, dx, dy: int) {
 	if e.active_pane == nil || (dx == 0 && dy == 0) do return

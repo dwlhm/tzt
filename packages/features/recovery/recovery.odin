@@ -31,7 +31,7 @@ UNDO_MAX_DOC_BYTES :: 1024 * 1024
 UNDO_MAX_FILE_BYTES :: 4 * 1024 * 1024
 
 add :: proc(e: ^editor.Editor) {
-	editor.add_command(e, "recover", {run = _cmd_recover})
+	editor.add_command(e, "recover", {run = _cmd_recover, description = "unsaved changes kept from when the terminal went away"})
 	editor.add_hook(e, {on_open = _on_open_undo, on_save = _on_save_undo})
 }
 
@@ -205,7 +205,7 @@ Raw_Undo_Entry :: struct {
 @(private)
 Undo_Load_Job :: struct {
 	e:             ^editor.Editor,
-	doc:           ^editor.Document,
+	document:      u64, // its id: another one may have its address or path by then
 	version:       u64,
 	expected_hash: u64,
 	undo_path:     string,
@@ -220,7 +220,7 @@ _on_open_undo :: proc(e: ^editor.Editor, _: rawptr, d: ^editor.Document) {
 
 	job := new(Undo_Load_Job)
 	job.e = e
-	job.doc = d
+	job.document = d.id
 	job.version = d.version
 	job.undo_path = _undo_path(d.path)
 	job.current = rope.retain(d.text)
@@ -272,17 +272,13 @@ _undo_load_done :: proc(data: rawptr) {
 	}
 	if len(job.entries) == 0 do return
 	e := job.e
-	alive := false
-	for d in e.documents do if d == job.doc {
-		alive = true
-		break
-	}
-	if !alive || job.doc.version != job.version || buffer.undo_len(&job.doc.buffer) > 0 do return
+	d := editor.document_of_id(e, job.document)
+	if d == nil || d.version != job.version || buffer.undo_len(&d.buffer) > 0 do return
 
 	restored := make([]buffer.Undo_Entry, len(job.entries), context.temp_allocator)
 	for entry, i in job.entries {
 		restored[i] = {rope.from_bytes(&e.pool, entry.bytes), entry.at}
 	}
-	buffer.restore_undo(&job.doc.buffer, restored)
-	job.doc.saved = job.doc.state
+	buffer.restore_undo(&d.buffer, restored)
+	d.saved = d.state
 }

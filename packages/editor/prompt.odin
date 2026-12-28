@@ -94,8 +94,8 @@ popup_close :: proc(e: ^Editor) {
 	p.navigated = false
 }
 
-// ask opens the prompt. complete returns the longer text for Tab, valid until
-// temporary memory is freed, or "" when it has none.
+// ask opens the prompt with text typed in already. complete returns the longer
+// text for Tab, valid until temporary memory is freed, or "" when it has none.
 ask :: proc(
 	e: ^Editor,
 	label: string,
@@ -105,11 +105,12 @@ ask :: proc(
 	on_change: proc(e: ^Editor, data: rawptr, text: string) = nil,
 	on_nav: proc(e: ^Editor, data: rawptr, delta: int) -> bool = nil,
 	on_close: proc(e: ^Editor, data: rawptr) = nil,
+	text := "",
 ) {
 	if e.prompt.active && e.prompt.on_close != nil {
 		e.prompt.on_close(e, e.prompt.data)
 	}
-	clear(&e.prompt.text)
+	_set_prompt_text(&e.prompt, text)
 	clear(&e.prompt.draft)
 	e.prompt.active, e.prompt.label = true, label
 	e.prompt.data, e.prompt.submit, e.prompt.complete = data, submit, complete
@@ -273,7 +274,7 @@ CONSENT_KEYS :: "Do this? y: yes  j/k: scroll  any other key: no"
 // Consent shows the plan of a save as text and waits for a yes.
 Consent :: struct {
 	active:   bool,
-	document: ^Document,
+	document: u64, // its id
 	plan:     ^rope.Node,
 	view:     View,
 	quit:     bool,
@@ -285,7 +286,7 @@ _ask_consent :: proc(e: ^Editor, d: ^Document, plan: string, quit: bool) {
 	_close_consent(e)
 	e.consent = {
 		active   = true,
-		document = d,
+		document = d.id,
 		plan     = rope.from_bytes(&e.pool, transmute([]u8)plan),
 		quit     = quit,
 		pool     = &e.pool,
@@ -310,9 +311,13 @@ _press_consent :: proc(e: ^Editor, key: keys.Key) {
 		if above, ok := layout.row_above(f, layout.row_start(f, c.view.cursor)); ok do c.view.cursor = above
 	case key.char == 'y':
 		plan := make([]u8, rope.length(c.plan), context.temp_allocator)
-		d, quit := c.document, c.quit
+		d, quit := document_of_id(e, c.document), c.quit
 		agreed := string(rope.read(c.plan, 0, plan))
 		_close_consent(e)
+		if d == nil {
+			fail(e, "Nothing was done: the document was closed")
+			return
+		}
 		_start_save(e, d, d.source, d.path, agreed, false, d.source_state)
 		d.then_quit = quit && d.saving
 		return

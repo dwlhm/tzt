@@ -140,3 +140,55 @@ printf '@tzt\nreadonly\n---\n%s:3: hit here\n'
 	testing.expect_value(t, k.e.current.path, target)
 	testing.expect_value(t, rope.line_of(k.e.current.text, k.e.current.view.cursor), 2)
 }
+
+@(test)
+places_with_a_column :: proc(t: ^testing.T) {
+	dir := testkit.scratch(t, "provider-column")
+	defer testkit.discard(dir)
+	testkit.write(t, dir, "code.txt", "first\n  é second\nlast\n")
+	Case :: struct {
+		follow, text: string, // after the path; follow is for the directive
+		at:           [2]int,
+	}
+	cases := []Case {
+		{"", ":2:5: error", {1, 4}},
+		{"", ":2:4", {1, 2}}, // inside é
+		{"", ":2:99 far", {1, 10}}, // on the last character
+		{"", ":2:9223372036854775807: too much", {1, 10}},
+		{"", ":2:0: none", {1, 0}},
+		{"", ":2:", {1, 0}},
+		{"", ":2", {1, 0}},
+		{"", ":2: 5: text", {1, 0}},
+		{"", ":2:3px", {1, 0}}, // from here on the number is text
+		{"", ":2:3.5", {1, 0}},
+		{"", ":2:3_000", {1, 0}},
+		{"", ":2:3é", {1, 0}},
+		{" 1 4", "", {1, 4}},
+		{" 1", ":3:3", {1, 0}}, // what was said goes before what is seen
+		{" 1 -2", "", {1, 0}},
+		{" 1 x", "", {1, 0}},
+		{" 9 2", "", {2, 2}},
+	}
+	b := strings.builder_make(context.temp_allocator)
+	strings.write_string(&b, "@tzt\n")
+	for c, i in cases do if c.follow != "" do fmt.sbprintf(&b, "follow %d %s/code.txt%s\n", i, dir, c.follow)
+	strings.write_string(&b, "---\n")
+	for c in cases do fmt.sbprintf(&b, "%s/code.txt%s\n", dir, c.text)
+	testkit.write(t, dir, "output", strings.to_string(b))
+	script := write_script(t, dir, "places.sh", fmt.tprintf("#!/bin/sh\ncat %s/output\n", dir))
+
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	editor.run(&k.e, "source-config", fmt.tprintf("custom %s", script))
+	for c, i in cases {
+		testkit.open(&k, "custom://check")
+		editor.move(k.e.current, rope.line_start(k.e.current.text, i))
+		testkit.press(&k, "\r")
+		d := k.e.current
+		testing.expectf(t, strings.has_suffix(d.path, "/code.txt"), "%v: %s", c, d.path)
+		line := rope.line_of(d.text, d.view.cursor)
+		at := [2]int{line, d.view.cursor - rope.line_start(d.text, line)}
+		testing.expectf(t, at == c.at, "%v: at %v", c, at)
+	}
+}

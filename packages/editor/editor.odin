@@ -5,7 +5,6 @@ package editor
 
 import "core:fmt"
 import "core:strings"
-import "core:time"
 import "tzt:buffer"
 import "tzt:glyph"
 import "tzt:jobs"
@@ -18,7 +17,8 @@ Editor :: struct {
 	pool:      rope.Pool,
 	display:   screen.Screen,
 	jobs:      jobs.Queue,
-	documents:    [dynamic]^Document,
+	documents:      [dynamic]^Document,
+	documents_made: u64,
 	current:      ^Document,
 	previous:     ^Document, // the one shown before current
 	root_pane:    ^Split_Node,
@@ -34,16 +34,22 @@ Editor :: struct {
 	commands:  map[string]Command,
 	hooks:     [dynamic]Hook,
 	keyboard:  Keyboard,
-	gutter:    Gutter,
+	keymap:    Keymap,
+	gutter:   Gutter,
 	status:    proc(e: ^Editor, buf: []u8) -> string,
 	mode:      string,
 	shape:     screen.Cursor_Shape,
 
 	prompt:    Prompt,
 	popup:     Popup,
+	hint:      Hint,
+	cursor_rows: [2]int, // first and last screen row of the line with the cursor, as last drawn
 	consent:   Consent,
 	hold:      Hold,
-	timer:     Timer,
+	mapped:    bool, // the key being pressed is what a map stands for
+	timers:       [dynamic]Timer,
+	timers_armed: u64,
+	lists_shown:  u64, // counts them, for Document.listed
 	message:   Message,
 }
 
@@ -58,7 +64,15 @@ Document :: struct {
 	view:         View,
 	layers:       [dynamic]Span_Layer,
 	notes:        [dynamic]Note_Layer,
+	signs:        [dynamic]Sign_Layer,
+	hidden_sets:  [dynamic]^Hidden_Set, // what the views of this document hide
 	hook_version: u64,
+	id:           u64, // no other document has or had it
+	saves:        u64, // counts what was written, wherever to
+	reload:       u64, // the ticket of the last reload_document
+	listed:       u64, // for a list: higher than that of every list in focus before it
+	followed:     bool, // something was opened from it since its text was made
+	notice:       string, // shown in the status line until it is replaced; see set_notice
 }
 
 Auto_Complete_Mode :: enum {
@@ -73,13 +87,7 @@ Options :: struct {
 	relative_number: bool,
 	wrap:            bool,
 	auto_complete:   Auto_Complete_Mode,
-}
-
-Timer :: struct {
-	active:   bool,
-	deadline: time.Tick,
-	run:      proc(e: ^Editor, data: rawptr),
-	data:     rawptr,
+	auto_pair:       bool, // typing ( types ), too
 }
 
 View :: struct {
@@ -89,21 +97,30 @@ View :: struct {
 	selection:     [2]int, // bytes shown as selected
 	wanted_column: int, // kept while moving over shorter lines
 	column_known:  bool,
+	hidden:        ^Hidden_Set, // nil: every line is shown; owned by the document
+	under:         ^Hidden_Set, // of another owner; hides lines again once hidden is cleared
 }
 
 Command :: struct {
-	run:  proc(e: ^Editor, data: rawptr, arguments: string, force: bool),
-	data: rawptr,
+	run:         proc(e: ^Editor, data: rawptr, arguments: string, force: bool),
+	data:        rawptr,
+	description: string, // what it does, for people; a constant
 }
 
 Hook :: struct {
 	on_open:   proc(e: ^Editor, data: rawptr, d: ^Document),
 	on_change: proc(e: ^Editor, data: rawptr, d: ^Document),
 	on_save:   proc(e: ^Editor, data: rawptr, d: ^Document),
+	// What a save changed besides the document's own file, see note_written.
+	// It is also called for a save that failed half way.
+	on_write:  proc(e: ^Editor, data: rawptr, paths: []string),
 	on_close:  proc(e: ^Editor, data: rawptr, d: ^Document),
 	// Before a pane draws d, with d.view as that pane shows it. It runs in
 	// every frame, so it must be fast; changes to d.view are dropped.
 	on_view:   proc(e: ^Editor, data: rawptr, d: ^Document),
+	// After every key, timer and batch of finished jobs, last of all: anything
+	// may have changed, so it must find out fast that nothing did.
+	on_settle: proc(e: ^Editor, data: rawptr),
 	data:      rawptr,
 }
 
@@ -124,15 +141,22 @@ init :: proc(e: ^Editor) -> bool {
 	rope.pool_init(&e.pool)
 	jobs.init(&e.jobs) or_return
 	e.theme = default_theme()
-	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto}
+	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto, auto_pair = true}
 	e.shape = .Block
 	_init_panes(e, _new_document(e, "", {}, nil, nil))
 	return true
 }
 
-// destroy waits for running jobs; a host that must not wait just exits.
+// abandon asks what runs outside the editor to end, for a host that exits
+// without waiting for it.
+abandon :: proc(e: ^Editor) {
+	jobs.cancel_all(&e.jobs)
+}
+
+// destroy waits for running jobs; a host that must not wait uses abandon and
+// just exits.
 destroy :: proc(e: ^Editor) {
-	for e.jobs.running > 0 do jobs.collect(&e.jobs, wait = true)
+	jobs.finish(&e.jobs)
 	_free_split_tree(e.root_pane)
 	e.root_pane = nil
 	e.active_pane = nil
@@ -141,22 +165,44 @@ destroy :: proc(e: ^Editor) {
 	delete(e.sources)
 	delete(e.commands)
 	delete(e.hooks)
+	delete(e.keymap.bindings)
 	delete(e.clipboard)
 	if e.prompt.active do _close_prompt(e)
 	destroy_prompt(&e.prompt)
 	popup_close(e)
 	delete(e.popup.items)
+	hint_close(e)
 	_drop_held(e)
 	delete(e.hold.keys)
 	_close_consent(e)
+	_destroy_timers(e)
 	screen.destroy(&e.display)
 	jobs.destroy(&e.jobs)
 	rope.pool_destroy(&e.pool)
 }
 
+// add_command stops the program when name is taken or there is no description:
+// people find commands by it.
 add_command :: proc(e: ^Editor, name: string, command: Command) {
 	assert(name not_in e.commands, "editor: command name taken")
+	fmt.assertf(command.description != "", "editor: command %s has no description", name)
 	e.commands[name] = command
+}
+
+// Commands is a table of commands. A constant of this type beside the add of a
+// feature says all there is to know about them.
+Commands :: []struct {
+	text: string, // "names: description"; a command with several names has spaces between them
+	run:  proc(e: ^Editor, data: rawptr, arguments: string, force: bool),
+}
+
+// add_commands adds a table of commands, as add_command does. All of them get
+// data. The texts are kept, not copied: use constants.
+add_commands :: proc(e: ^Editor, data: rawptr, table: Commands) {
+	for line in table {
+		names, _, description := strings.partition(line.text, ": ")
+		for name in strings.split_iterator(&names, " ") do add_command(e, name, {line.run, data, description})
+	}
 }
 
 add_hook :: proc(e: ^Editor, hook: Hook) {
@@ -197,48 +243,17 @@ press :: proc(e: ^Editor, key: keys.Key) {
 // collect takes in finished jobs. With wait it blocks until one finishes.
 collect :: proc(e: ^Editor, wait := false) {
 	jobs.collect(&e.jobs, wait)
+	_settle(e) // before held keys act on what a job may have brought into view
 	_release_held(e)
-	_settle(e)
-}
-
-// schedule_timer arms (or resets) a single-shot debounce timer. Zero idle CPU:
-// the host passes timeout_ms to poll and only wakes when the deadline arrives.
-schedule_timer :: proc(e: ^Editor, delay_ms: int, run: proc(e: ^Editor, data: rawptr), data: rawptr) {
-	d := time.Duration(max(delay_ms, 0)) * time.Millisecond
-	e.timer = {
-		active   = true,
-		deadline = time.tick_add(time.tick_now(), d),
-		run      = run,
-		data     = data,
-	}
-}
-
-cancel_timer :: proc(e: ^Editor) {
-	e.timer.active = false
-}
-
-// timeout_ms returns milliseconds until the armed timer fires, or -1 if none.
-timeout_ms :: proc(e: ^Editor) -> i32 {
-	if !e.timer.active do return -1
-	rem := time.tick_diff(time.tick_now(), e.timer.deadline)
-	if rem <= 0 do return 0
-	return i32((rem + time.Millisecond - 1) / time.Millisecond)
-}
-
-// tick fires the armed timer if its deadline has passed (or immediately when force is true).
-tick :: proc(e: ^Editor, force := false) {
-	if !e.timer.active do return
-	if !force && time.tick_diff(time.tick_now(), e.timer.deadline) > 0 do return
-	fn, data := e.timer.run, e.timer.data
-	e.timer.active = false
-	if fn != nil do fn(e, data)
-	_settle(e)
 }
 
 @(private)
 _settle :: proc(e: ^Editor) {
+	_note_list(e)
+	reveal_cursor(e)
 	if e.keyboard.settle != nil do e.keyboard.settle(e, e.keyboard.data)
 	for d in e.documents do _notify_change(e, d)
+	for hook in e.hooks do if hook.on_settle != nil do hook.on_settle(e, hook.data)
 }
 
 @(private)
@@ -294,8 +309,22 @@ show :: proc(e: ^Editor, d: ^Document) {
 	}
 }
 
+// set_notice says something about d that stays true for a while, unlike a
+// message, which the next key takes away. "" takes it back.
+set_notice :: proc(d: ^Document, text: string) {
+	if d.notice == text do return
+	delete(d.notice)
+	d.notice = strings.clone(text) if text != "" else ""
+}
+
 modified :: proc(d: ^Document) -> bool {
 	return d.state != d.saved
+}
+
+// mark_modified makes d count as modified until it is saved, whatever is
+// undone, for text that append_text added and that would be missed.
+mark_modified :: proc(d: ^Document) {
+	d.saved = max(u64) // no state gets there
 }
 
 flow :: proc(e: ^Editor, d: ^Document) -> layout.Flow {
@@ -303,13 +332,7 @@ flow :: proc(e: ^Editor, d: ^Document) -> layout.Flow {
 	if e.active_pane != nil && e.active_pane.pane.document == d && e.active_pane.pane.rect.cols > 0 {
 		cols = e.active_pane.pane.rect.cols
 	}
-	return {
-		text      = d.text,
-		width     = max(cols - _gutter_width_for(e, d, cols), 1),
-		margin    = d.source.margin,
-		tab_width = e.options.tab_width,
-		no_wrap   = !e.options.wrap,
-	}
+	return _flow_for(e, d, &d.view, cols)
 }
 
 // change edits the document in view and puts the cursor at cursor.
@@ -327,6 +350,41 @@ change_all :: proc(e: ^Editor, edits: []buffer.Edit, cursor: int) {
 	_notify_change(e, d)
 }
 
+// change_document is change_all for any document, in focus or not, when it is
+// not the person at the cursor who edits: the cursors stay with the text they
+// are at. Where that is replaced they keep their line and column.
+change_document :: proc(e: ^Editor, d: ^Document, edits: []buffer.Edit) {
+	old := rope.retain(d.text)
+	defer rope.release(&e.pool, old)
+	err := buffer.apply(&d.buffer, d.version, edits)
+	assert(err == .None, "editor: edit does not fit the document")
+	for view in _views(e, d) {
+		view.cursor = _carried(old, d.text, edits, min(view.cursor, rope.length(old)))
+		view.column_known = false
+	}
+	_notify_change(e, d)
+}
+
+// _carried returns where in new, which edits made of old, the place at is.
+@(private)
+_carried :: proc(old, new: ^rope.Node, edits: []buffer.Edit, at: int) -> int {
+	grown := 0
+	for edit in edits {
+		if edit.end <= at {
+			grown += rope.length(edit.text) - (edit.end - edit.start)
+			continue
+		}
+		if edit.start >= at do break
+		start := edit.start + grown
+		end := start + rope.length(edit.text)
+		line := rope.line_of(old, at)
+		column := at - rope.line_start(old, line)
+		line = min(line - rope.line_of(old, edit.start) + rope.line_of(new, start), rope.line_of(new, end))
+		return glyph.floor(new, clamp(min(rope.line_start(new, line) + column, rope.line_end(new, line)), start, end))
+	}
+	return at + grown
+}
+
 insert :: proc(e: ^Editor, start, end: int, text: string) {
 	node := rope.from_bytes(&e.pool, transmute([]u8)text)
 	defer rope.release(&e.pool, node)
@@ -336,6 +394,49 @@ insert :: proc(e: ^Editor, start, end: int, text: string) {
 move :: proc(d: ^Document, offset: int) {
 	d.view.cursor = clamp(offset, 0, rope.length(d.text))
 	d.view.column_known = false
+}
+
+// word_at_cursor returns the word the cursor of d is on, "" when it is on none
+// or on one too long to be a word. It is valid until temporary memory is freed.
+word_at_cursor :: proc(d: ^Document) -> string {
+	r := glyph.Reader{text = d.text}
+	start, end := d.view.cursor, d.view.cursor
+	for {
+		cluster := glyph.at(&r, end)
+		if len(cluster) == 0 || glyph.class(cluster) != .Word || end - start > glyph.MAX_BYTES do break
+		end += len(cluster)
+	}
+	if start == end do return ""
+	for start > 0 && end - start <= 2 * glyph.MAX_BYTES {
+		before := glyph.prev(d.text, start)
+		if glyph.class(glyph.at(&r, before)) != .Word do break
+		start = before
+	}
+	if end - start > 2 * glyph.MAX_BYTES do return ""
+	return string(rope.read(d.text, start, make([]u8, end - start, context.temp_allocator)))
+}
+
+// append_text adds text at the end of a document that shows output, such as a
+// log. Cursors and scrolling stay, it does not become modified, and undo knows
+// nothing of it: what the person typed is undone around it. Spans and notes set
+// for the text so far stay valid. on_change runs once per key or batch of
+// finished jobs, not for every call.
+// With follow every view whose cursor is on the last line goes on to the new
+// last line.
+append_text :: proc(e: ^Editor, d: ^Document, text: string, follow := false) {
+	if len(text) == 0 do return
+	node := rope.from_bytes(&e.pool, transmute([]u8)text)
+	defer rope.release(&e.pool, node)
+	before := d.version
+	last := layout.last_line(d.text)
+	buffer.extend(&d.buffer, node)
+	if follow do for view in _views(e, d) {
+		if rope.line_of(d.text, view.cursor) < last do continue
+		view.cursor = layout.text_start({text = d.text, width = 1, margin = d.source.margin}, layout.last_line(d.text))
+		view.column_known = false
+	}
+	for &layer in d.layers do if layer.version == before do layer.version = d.version
+	for &layer in d.notes do if layer.version == before do layer.version = d.version
 }
 
 @(private)
@@ -372,8 +473,10 @@ new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, byt
 			if d.source.forget != nil do d.source.forget(d.source_state)
 			d.source = source
 			d.source_state = state
+			d.followed = false
 			move(d, layout.text_start(flow(e, d), 0))
 			show(e, d)
+			_note_list(e)
 			_fire_open(e, d)
 			return d
 		}
@@ -381,6 +484,7 @@ new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, byt
 	text := rope.from_bytes(&e.pool, bytes)
 	d := _new_document(e, path, source, state, text)
 	show(e, d)
+	_note_list(e)
 	_fire_open(e, d)
 	return d
 }
@@ -437,8 +541,16 @@ _free_document :: proc(d: ^Document) {
 	delete(d.layers)
 	for &layer in d.notes do _free_note_layer(&layer)
 	delete(d.notes)
+	for layer in d.signs {
+		delete(layer.name)
+		delete(layer.signs)
+	}
+	delete(d.signs)
+	for set in d.hidden_sets do _free_hidden(set)
+	delete(d.hidden_sets)
 	buffer.destroy(&d.buffer)
 	delete(d.path)
+	delete(d.notice)
 	free(d)
 }
 
@@ -446,6 +558,8 @@ _free_document :: proc(d: ^Document) {
 @(private)
 _new_document :: proc(e: ^Editor, path: string, source: Source, state: rawptr, text: ^rope.Node) -> ^Document {
 	d := new(Document)
+	e.documents_made += 1
+	d.id = e.documents_made
 	d.path, d.source, d.source_state = strings.clone(path), source, state
 	buffer.init(&d.buffer, &e.pool, text)
 	move(d, layout.text_start({text = text, width = 1, margin = source.margin}, 0))
