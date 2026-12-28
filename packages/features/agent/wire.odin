@@ -324,7 +324,7 @@ _answered :: proc(t: ^Talk, asked: Asked, number: int, result, problem: json.Obj
 		if t.sessions > 1 do _put_note(t, .Note, "[this is a new session: %s does not know what is said above]", t.name)
 		_learn_settings(t, result)
 		_choose_again(t)
-		_advance(t)
+		_advance(t) // it tells, too
 	case .Prompt:
 		turn := _turn(t)
 		if turn == nil do return
@@ -409,6 +409,11 @@ _update :: proc(t: ^Talk, params: json.Object, details: ^Details) {
 		_learn_settings(t, update)
 	case "available_commands_update":
 		_learn_orders(t, update)
+	case "session_info_update":
+		if "title" not_in update do return
+		delete(t.title)
+		t.title = _read_line(update, "title")
+		_show_agents(t.a)
 	}
 }
 

@@ -263,38 +263,6 @@ _free_chosen :: proc(chosen: Chosen) {
 	delete(chosen.value)
 }
 
-// Menu is the document that shows the settings, and what its lines choose.
-@(private)
-Menu :: struct {
-	talk:  u64, // the document of the conversation
-	lines: [dynamic]Menu_Line,
-}
-
-@(private)
-Menu_Line :: struct {
-	text:           string,
-	setting, value: string, // "": it is no choice
-	style:          editor.Style,
-}
-
-@(private)
-_forget_menu :: proc(state: rawptr) {
-	menu := (^Menu)(state)
-	for line in menu.lines {
-		delete(line.text)
-		delete(line.setting)
-		delete(line.value)
-	}
-	delete(menu.lines)
-	free(menu)
-}
-
-// _menu_of returns the menu that d shows, or nil.
-@(private)
-_menu_of :: proc(d: ^editor.Document) -> ^Menu {
-	return (^Menu)(d.source_state) if d.source.forget == _forget_menu else nil
-}
-
 @(private)
 _cmd_set :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 	t := _want_talk((^Agent)(data), "")
@@ -323,7 +291,7 @@ _cmd_set :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 		return
 	}
 	for choice in setting.choices do if choice.id == value || strings.equal_fold(choice.name, value) {
-		if _menu_of(e.current) != nil do t.a.closing = e.current.id
+		if menu := _menu_of(e.current); menu != nil && menu.talk != 0 do t.a.closing = e.current.id
 		_set(t, setting, choice.id)
 		return
 	}
@@ -338,50 +306,21 @@ _show_menu :: proc(t: ^Talk, at: ^Setting) {
 	menu := new(Menu)
 	menu.talk = t.document
 	theme := t.a.e.theme
-	b := strings.builder_make(context.temp_allocator)
-	add :: proc(menu: ^Menu, b: ^strings.Builder, text: string, style: editor.Style, setting := "", value := "") {
-		append(&menu.lines, Menu_Line{strings.clone(text), strings.clone(setting), strings.clone(value), style})
-		fmt.sbprintf(b, "%s\n", text)
-	}
-	add(menu, &b, fmt.tprintf("%s: Enter on a line chooses it, Esc leaves.", t.name), theme.faint)
+	_add_line(menu, fmt.tprintf("%s: Enter on a line chooses it, Esc leaves.", t.name), theme.faint)
 	cursor := 0
 	for &setting in t.settings {
-		add(menu, &b, "", {})
-		add(menu, &b, setting.name, theme.heading)
+		_add_line(menu, "")
+		_add_line(menu, setting.name, theme.heading)
 		widest := 0
 		for choice in setting.choices do widest = max(widest, len(choice.name))
 		for choice in setting.choices {
 			on := choice.id == setting.value
 			if on && (cursor == 0 || &setting == at) do cursor = len(menu.lines)
 			line := fmt.tprintf("  %s%-*s  %s", CHOSEN if on else OTHER, widest, choice.name, choice.about)
-			add(menu, &b, strings.trim_right_space(line), theme.good if on else editor.Style{}, setting.id, choice.id)
+			_add_line(menu, strings.trim_right_space(line), theme.good if on else editor.Style{}, "agent-set", fmt.tprintf("%s %s", setting.id, choice.id))
 		}
 	}
-	d := editor.new_scratch(t.a.e, fmt.tprintf("%s/settings", t.path), {
-		follow = _follow_menu, forget = _forget_menu, dismissable = true,
-	}, menu, b.buf[:])
-	if d == nil do return
-	d.bare = true
-	editor.move(d, rope.line_start(d.text, cursor))
-	spans := make([dynamic]editor.Span, context.temp_allocator)
-	for line, i in menu.lines do if line.style != {} {
-		append(&spans, editor.Span{rope.line_start(d.text, i), rope.line_end(d.text, i), line.style})
-	}
-	editor.set_spans(d, MENU_LAYER, d.version, spans[:])
-}
-
-// MENU_LAYER is where the menu has its colours.
-@(private)
-MENU_LAYER :: "agent-menu"
-
-@(private)
-_follow_menu :: proc(state: rawptr, _, line: string, number: int) -> editor.Follow_Target {
-	menu := (^Menu)(state)
-	if number < 0 || number >= len(menu.lines) do return {line = -1}
-	chosen := menu.lines[number]
-	// follow gets only the start of a very long line.
-	if chosen.setting == "" || line == "" || !strings.has_prefix(chosen.text, line) do return {line = -1}
-	return {line = -1, command = "agent-set", arguments = fmt.tprintf("%s %s", chosen.setting, chosen.value)}
+	_open_menu(t.a.e, fmt.tprintf("%s/settings", t.path), menu, cursor)
 }
 
 // _find_offers offers the commands of the agent for a prompt that starts with

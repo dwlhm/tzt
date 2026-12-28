@@ -23,7 +23,9 @@ told nothing before your first `:w`. Going to another file does not stop it.
 
 | Key / Command | What it does |
 | --- | --- |
-| `Ctrl-g g`, `:agent [name]` | Open the conversation, and name the file you come from in the prompt. A name is needed when the config has several agents |
+| `Ctrl-g g`, `:agent [name]` | Open the conversation, and name the file you come from in the prompt. When there are several to choose from, the list opens; with a name, the one with that agent that you used last |
+| `Ctrl-g l`, `:agent-list` | List all conversations |
+| `Ctrl-g n`, `:agent-new [name]` | Start another conversation beside the ones there are |
 | `i` (in the conversation) | Above the prompt: go to the end of the prompt and type there. In the prompt it is as anywhere; `a`, `o` and `c` still edit the history |
 | `:w` (in the conversation) | Send the prompt |
 | `/` (first in the prompt) | Choose one of the agent's own commands and skills |
@@ -64,6 +66,22 @@ shows its text as it is, marks included.
   picture itself, elsewhere coloured blocks. Nothing is downloaded: for a picture
   on the internet you see its label and `not downloaded`, because an address can
   tell its owner what is in your files. Sent pictures are kept in memory only.
+
+## Several conversations
+
+Leaving a conversation, with `-`, `:e` or any other way to a file, does not stop
+its agent. It goes on, and the status line of every file says so:
+`🤖 agy answering`, or `🤖 3 agents, 1 answering, 1 asking`. It has the colour of
+a warning while an agent waits for your permission.
+
+The list (`Ctrl-g l`) shows each conversation with its state and its title, or
+the start of its first prompt. `Enter` goes there, and on a line below `New` it
+starts one. To end conversations, delete their lines (`dd`) and save (`:w`); you
+are asked first if one is answering or has a prompt that was not sent. The second
+conversation with `agy` is called `agy#2`, and `:agent agy#2` goes there.
+
+Agents that work in the same directory at the same time see each other's
+changes; see [Review and undo](#review-and-undo).
 
 ## Model, mode and commands
 

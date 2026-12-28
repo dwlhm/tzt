@@ -35,7 +35,7 @@ Agent :: struct {
 	recipes:   [dynamic]Recipe,
 	talks:     [dynamic]^Talk,
 	links:     [dynamic]^Link, // one for each process, until it is gone
-	last:      string, // the name used last
+	uses:      u64, // counts them, for Talk.used
 	asked:     int, // numbers the questions
 	questions: [dynamic]^Question, // that have no answer yet, oldest first
 	closing:   u64, // a document to close once the key is dealt with
@@ -61,7 +61,10 @@ State :: enum {
 // Talk is one conversation. It lives as long as its document.
 Talk :: struct {
 	a:         ^Agent,
-	name:      string,
+	name:      string, // that of the agent, with a number if it is not the first
+	agent:     string,
+	title:     string, // from the agent, or ""
+	used:      u64, // higher than that of every conversation used before it
 	path:      string, // of the document
 	command:   string,
 	cwd:       string, // where the agent works, without links
@@ -147,6 +150,8 @@ add :: proc(e: ^editor.Editor) -> ^Agent {
 	} {
 		{"agent", _cmd_agent, "<C-g>g", "talk to a coding agent: agent [name]"},
 		{"agent-config", _cmd_config, "", "name a coding agent: agent-config <name> <command>"},
+		{"agent-list", _cmd_list, "<C-g>l", "list the conversations, to go to one, start one or end one"},
+		{"agent-new", _cmd_new, "<C-g>n", "start another conversation: agent-new [name]"},
 		{"agent-send", _cmd_send, "<C-g>s", "put the selection, line, list or diff in the prompt of the agent: agent-send [all or diagnostics]"},
 		{"agent-cancel", _cmd_cancel, "<C-g>c", "stop the answer of the agent"},
 		{"agent-question", _cmd_question, "<C-g>p", "show what the agent asks permission for"},
@@ -176,7 +181,6 @@ remove :: proc(a: ^Agent) {
 		delete(recipe.command)
 	}
 	delete(a.recipes)
-	delete(a.last)
 	delete(a.talks)
 	delete(a.links)
 	delete(a.questions)
@@ -225,12 +229,22 @@ _cmd_config :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 
 @(private)
 _cmd_agent :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
-	from := e.current // a new conversation is in view at once
-	t := _want_talk((^Agent)(data), strings.trim_space(arguments))
-	if t == nil do return
+	a := (^Agent)(data)
+	name := strings.trim_space(arguments)
+	if name == "" && (len(a.talks) > 1 || len(a.talks) == 0 && len(a.recipes) > 1) {
+		_cmd_list(e, a, "", false)
+		return
+	}
+	from := _leave_list(a) // a new conversation is in view at once
+	if t := _want_talk(a, name); t != nil do _enter(t, from)
+}
+
+// _enter goes to a conversation from a file, or from elsewhere: nil.
+@(private)
+_enter :: proc(t: ^Talk, from: ^editor.Document) {
 	_show_talk(t)
 	_wake(t)
-	if strings.has_prefix(from.path, "/") && !os.is_dir(from.path) do _mention(t, from)
+	if from != nil && !os.is_dir(from.path) do _mention(t, from)
 }
 
 @(private)
@@ -240,7 +254,24 @@ _document :: proc(t: ^Talk) -> ^editor.Document {
 
 @(private)
 _show_talk :: proc(t: ^Talk) {
+	_use(t)
 	if d := _document(t); d != nil do editor.show(t.a.e, d)
+}
+
+@(private)
+_use :: proc(t: ^Talk) {
+	t.a.uses += 1
+	t.used = t.a.uses
+}
+
+// _last_used returns the conversation of agent, or of any if that is "", that
+// was used last, or nil.
+@(private)
+_last_used :: proc(a: ^Agent, agent: string) -> (last: ^Talk) {
+	for t in a.talks do if agent == "" || t.agent == agent {
+		if last == nil || t.used > last.used do last = t
+	}
+	return
 }
 
 // _wake starts the agent before there is a prompt, so that it can say what it
@@ -258,13 +289,22 @@ _wake :: proc(t: ^Talk) {
 _talk_here :: proc(a: ^Agent) -> ^Talk {
 	for t in a.talks do if t.document == a.e.current.id do return t
 	if state := _review_of(a.e.current); state != nil {
-		for t in a.talks do if t.document == state.talk do return t
+		if t := _talk_of(a, state.talk); t != nil do return t
 	}
 	if menu := _menu_of(a.e.current); menu != nil {
-		for t in a.talks do if t.document == menu.talk do return t
+		if t := _talk_of(a, menu.talk); t != nil do return t
 	}
-	for t in a.talks do if t.name == a.last do return t
-	return a.talks[0] if len(a.talks) > 0 else nil
+	return _last_used(a, "")
+}
+
+@(private)
+_say_no_recipe :: proc(a: ^Agent) {
+	editor.fail(a.e, "No agent is named: put `agent <name> <command>` in the config, see docs/agent.md")
+}
+
+@(private)
+_say_unknown :: proc(a: ^Agent, name: string) {
+	editor.fail(a.e, "No agent is called %s: put `agent %s <command>` in the config", name, name)
 }
 
 // _want_talk returns the conversation with the agent called name, a new one if
@@ -276,7 +316,7 @@ _want_talk :: proc(a: ^Agent, name: string) -> ^Talk {
 	if name == "" {
 		if t := _talk_here(a); t != nil do return t
 		if len(a.recipes) == 0 {
-			editor.fail(e, "No agent is named: put `agent <name> <command>` in the config, see docs/agent.md")
+			_say_no_recipe(a)
 			return nil
 		}
 		if len(a.recipes) > 1 {
@@ -287,10 +327,30 @@ _want_talk :: proc(a: ^Agent, name: string) -> ^Talk {
 		}
 		name = a.recipes[0].name
 	}
-	for t in a.talks do if t.name == name do return t
+	if agent, _, number := strings.partition(name, NUMBER); number != "" {
+		exact := agent if number == "1" else name
+		for t in a.talks do if t.name == exact do return t
+		editor.fail(e, "There is no conversation %s; :agent-list shows all", name)
+		return nil
+	}
+	if t := _last_used(a, name); t != nil do return t
 	for recipe in a.recipes do if recipe.name == name do return _new_talk(a, recipe)
-	editor.fail(e, "No agent is called %s: put `agent %s <command>` in the config", name, name)
+	_say_unknown(a, name)
 	return nil
+}
+
+// _free_name returns the name of agent, with the lowest number that no
+// conversation has if there is one already.
+@(private)
+_free_name :: proc(a: ^Agent, agent: string) -> string {
+	name := strings.clone(agent)
+	for number := 2; ; number += 1 {
+		taken := false
+		for t in a.talks do taken ||= t.name == name
+		if !taken do return name
+		delete(name)
+		name = fmt.aprintf("%s%s%d", agent, NUMBER, number)
+	}
 }
 
 @(private)
@@ -303,12 +363,13 @@ _new_talk :: proc(a: ^Agent, recipe: Recipe) -> ^Talk {
 	}
 	t := new(Talk)
 	t.a = a
-	t.name, t.command = strings.clone(recipe.name), strings.clone(recipe.command)
-	t.path = fmt.aprintf("%s%s", SCHEME, recipe.name)
+	t.agent, t.command = strings.clone(recipe.name), strings.clone(recipe.command)
+	t.name = _free_name(a, t.agent)
+	t.path = fmt.aprintf("%s%s", SCHEME, t.name)
 	t.cwd = strings.clone(real)
 	t.snapshot = new(Snapshot)
 	t.area = new(Area)
-	t.area.name, t.area.at = strings.clone(recipe.name), -1
+	t.area.name, t.area.at = strings.clone(t.name), -1
 	head := fmt.tprintf(
 		"%s works in %s\n:w sends what is below the last \"%s\". :agent-cancel stops an answer, :bd ends the agent.\n",
 		t.name, t.cwd, MARKER,
@@ -376,6 +437,8 @@ _drop_talk :: proc(t: ^Talk) {
 	delete(t.path)
 	delete(t.command)
 	delete(t.name)
+	delete(t.agent)
+	delete(t.title)
 	for other, i in a.talks do if other == t {
 		ordered_remove(&a.talks, i)
 		break
@@ -383,6 +446,7 @@ _drop_talk :: proc(t: ^Talk) {
 	free(t)
 	_arm(a)
 	_block_reviews(a)
+	_show_agents(a)
 }
 
 @(private)
@@ -437,6 +501,10 @@ _on_save :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	}
 	if state := _review_of(d); state != nil {
 		_note_taken(a, state)
+		return
+	}
+	if d.path == LIST {
+		_end_deleted(a, d)
 		return
 	}
 	if strings.has_prefix(d.path, "/") do _on_write(e, a, {d.path})

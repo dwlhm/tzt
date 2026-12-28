@@ -311,8 +311,7 @@ _begin_turn :: proc(t: ^Talk) {
 		theirs.company, turn.company = true, true
 	}
 	append(&t.turns, turn)
-	delete(a.last)
-	a.last = strings.clone(t.name)
+	_use(t)
 	t.touched = d.state
 	last: [1]u8
 	t.at_start = string(rope.read(d.text, rope.length(d.text) - 1, last[:])) == "\n"
@@ -374,6 +373,7 @@ _tell :: proc(t: ^Talk) {
 	for q in t.a.questions do if q.talk == t do notice = "asks permission, Ctrl-g p"
 	editor.set_notice(d, notice)
 	d.growing = _turn(t) != nil
+	_show_agents(t.a)
 }
 
 // _end_turn is for when no more comes for it. A prompt that was never sent

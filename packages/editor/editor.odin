@@ -53,6 +53,7 @@ Editor :: struct {
 	timers:       [dynamic]Timer,
 	timers_armed: u64,
 	lists_shown:  u64, // counts them, for Document.listed
+	activity:     Activity, // see set_activity
 	message:   Message,
 }
 
@@ -191,6 +192,7 @@ destroy :: proc(e: ^Editor) {
 	delete(e.hooks)
 	delete(e.keymap.bindings)
 	delete(e.clipboard)
+	delete(e.activity.text)
 	_destroy_graphics(&e.graphics)
 	if e.prompt.active do _close_prompt(e)
 	destroy_prompt(&e.prompt)
@@ -350,6 +352,21 @@ set_place :: proc(d: ^Document, text: string) {
 set_traits :: proc(d: ^Document, text, attention: string) {
 	_replace(&d.traits[0], text)
 	_replace(&d.traits[1], attention)
+}
+
+// Activity is what goes on out of sight, for the status line of every document.
+Activity :: struct {
+	sign:     string, // before text, unless emoji are off; not copied
+	text:     string, // "": nothing
+	urgent:   bool, // it waits for the person
+	document: u64, // which shows it by itself, or 0
+}
+
+set_activity :: proc(e: ^Editor, activity: Activity) {
+	text := e.activity.text
+	_replace(&text, activity.text)
+	e.activity = activity
+	e.activity.text = text
 }
 
 @(private)

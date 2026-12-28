@@ -35,6 +35,10 @@ status :: proc(e: ^editor.Editor, s: ^editor.Status) {
 	if d.traits[1] != "" do editor.status_add(s, .Left, theme.status_notice, " %s", d.traits[1])
 	if note := editor.hidden_note(d.view); note != "" do editor.status_add(s, .Left, theme.status, " %s", note)
 
+	if now := e.activity; now.text != "" && now.document != d.id {
+		style := theme.status_notice if now.urgent else theme.status
+		editor.status_add(s, .Right, style, " %s%s ", now.sign if e.options.emoji else "", now.text)
+	}
 	if d.place != "" do editor.status_add(s, .Right, theme.status_place, "%s ", d.place)
 	line, last := rope.line_of(d.text, d.view.cursor), layout.last_line(d.text)
 	editor.status_add(s, .Right, theme.status, " %d %s ", last + 1, "line" if last == 0 else "lines")
