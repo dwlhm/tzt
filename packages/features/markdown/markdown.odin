@@ -52,7 +52,7 @@ _show :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	if d.look == {} do return // it was not drawn yet; then _look_anew comes
 	pieces := m.files[d.id]
 	text := string(rope.read(d.text, 0, make([]u8, rope.length(d.text), context.temp_allocator)))
-	markup.refresh(&pieces, text, markup.look_of(e, d))
+	markup.refresh(&pieces, text, markup.look_of(e, d, filepath.dir(d.path)))
 	m.files[d.id] = pieces
 	whole := markup.whole_make()
 	markup.add_pieces(&whole, pieces[:])

@@ -7,6 +7,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:strings"
 import "tzt:editor"
+import "tzt:markup"
 import "tzt:process"
 import "tzt:rpc"
 
@@ -47,13 +48,14 @@ Login :: struct {
 Tool :: struct {
 	id, title, kind, status: string,
 	places, input, content:  string,
-	told:                    bool,
+	pictures:                string, // a line for each in content
+	told:                   bool,
 	part:                    int, // where it was told
 }
 
 @(private)
 _free_tool :: proc(tool: Tool) {
-	for text in ([?]string{tool.id, tool.title, tool.kind, tool.status, tool.places, tool.input, tool.content}) do delete(text)
+	for text in ([?]string{tool.id, tool.title, tool.kind, tool.status, tool.places, tool.input, tool.content, tool.pictures}) do delete(text)
 }
 
 @(private)
@@ -376,7 +378,8 @@ _update :: proc(t: ^Talk, params: json.Object, details: ^Details) {
 	switch what, _ := update["sessionUpdate"].(json.String); what {
 	case "agent_message_chunk":
 		_speak(t, .Said)
-		_put(t, _block_text(update["content"]))
+		if details != nil do _put_line(t, "\n%s", _keep_pictures(t, details))
+		else do _put(t, _block_text(update["content"]))
 	case "agent_thought_chunk":
 		_speak(t, .Thought)
 		_put(t, _block_text(update["content"]))
@@ -413,12 +416,36 @@ _learn :: proc(t: ^Talk, details: ^Details) -> ^Tool {
 	keep(&tool.kind, &details.kind)
 	keep(&tool.places, &details.places)
 	keep(&tool.input, &details.input)
+	if details.content != nil {
+		delete(tool.pictures)
+		tool.pictures = strings.clone(_keep_pictures(t, details))
+	}
 	keep(&tool.content, &details.content)
 	if status, ok := details.status.?; ok && status != tool.status {
 		delete(tool.status)
 		tool.status = _clone_visible(rpc.one_line(status))
 	}
 	return tool
+}
+
+// _keep_pictures hands over the pictures of details, and returns a line that
+// shows each.
+@(private)
+_keep_pictures :: proc(t: ^Talk, details: ^Details) -> string {
+	b := strings.builder_make(context.temp_allocator)
+	pictures := t.a.e.pictures
+	for file in details.pictures {
+		if pictures.keep == nil {
+			delete(file)
+			strings.write_string(&b, "[image]\n")
+		} else if address := pictures.keep(pictures.data, file); address != "" {
+			fmt.sbprintf(&b, "%s%s)\n", PICTURE, strings.trim_prefix(address, markup.KEPT))
+		} else {
+			strings.write_string(&b, "[image: no room for more]\n")
+		}
+	}
+	clear(&details.pictures)
+	return strings.to_string(b)
 }
 
 @(private)
@@ -440,7 +467,9 @@ _tell_tool :: proc(t: ^Talk, tool: ^Tool) {
 	t.kind, t.fresh = .Result, true
 	_put_line(t, "* %s: %s", tool.status, tool.title)
 	_put_indented(t, tool.content)
+	_put_indented(t, tool.pictures)
 	result := &parts[len(parts) - 1]
+	result.pictured = tool.pictures != ""
 	result.outcome = .Good if tool.status == "completed" else .Bad
 	result.paired = tool.part == len(parts) - 2
 	parts[tool.part].outcome = result.outcome

@@ -222,7 +222,8 @@ _draw_figure :: proc(e: ^Editor, d: ^Document, view: ^View, figure: ^layout.Figu
 	for run in runs[first:] {
 		if run.row != index do break
 		style := run.style
-		if selected do _merge_style(&style, e.theme.selection)
+		// The colour of the text can be what a picture is made of.
+		if selected do style.bg = e.theme.selection.bg
 		column = _draw_line(e, row, column, run.text, style, max_col)
 	}
 	return column

@@ -75,6 +75,36 @@ a_conversation_has_a_form :: proc(t: ^testing.T) {
 }
 
 @(test)
+pictures_of_the_agent_get_an_address :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-pictures", `
+def image(data): return {"type": "image", "mimeType": "image/png", "data": data}
+def turn(text):
+    say("look:")
+    update("agent_message_chunk", content=image("aGVsbG8="))
+    update("agent_message_chunk", content=image("not base64!"))
+    say("\nand ![a file](x.png)")
+    update("tool_call", toolCallId="1", title="Read x.png", kind="read", status="pending")
+    update("tool_call_update", toolCallId="1", status="completed", content=[
+        {"type": "content", "content": {"type": "text", "text": "words"}},
+        {"type": "content", "content": image("d29ybGQ=")}, {"type": "content", "content": image("aGVsbG8=")}])
+    return "end_turn"
+`)
+	defer end(&s)
+	editor.set_size(&s.e, 70, 80)
+	say(&s, "go")
+	over(&s)
+	text := words(talk(&s))
+	has(&s, text, "look:\n\n![image](picture:1)\n\n[image]\nand ![a file](x.png)")
+	has(&s, text, "* completed: Read x.png\n  words\n  ![image](picture:2)\n  ![image](picture:1)\n")
+	testkit.send(&s.k, "gg")
+	// The result stays open, and a program that is not tzt reads no pictures.
+	till_true(&s, proc(s: ^Stage, text: string) -> bool {return strings.contains(screen(s), text)},
+		"\n    words\n    ▣ image · pictures are not read here\n    ▣ image · pictures are not read here\n")
+	testing.expect_value(t, len(s.k.features.images.kept), 2)
+}
+
+@(test)
 output_folds_and_opens :: proc(t: ^testing.T) {
 	s: Stage
 	answered(t, &s, "agent-fold")

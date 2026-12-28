@@ -124,6 +124,10 @@ _markdown :: proc(out: ^Out, text: string, look: Look) {
 				continue
 			}
 		}
+		if kind == .Plain && put_picture(out, text, line, i, look) {
+			i += 1
+			continue
+		}
 		switch kind {
 		case .Blank:
 			if look.indent != "" do put_frame(out, look, i, "", "", {})
@@ -166,6 +170,7 @@ _paragraph :: proc(out: ^Out, text: string, lines: []Line, first: int, look: Loo
 		if next + 1 < len(lines) {
 			if _, table := _table_rule(text[lines[next + 1].start:lines[next + 1].end]); table do break
 		}
+		if _, _, picture := _picture_line(text, lines[next]); picture do break
 		next += 1
 	}
 	line := lines[first]

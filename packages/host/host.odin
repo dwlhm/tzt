@@ -14,6 +14,11 @@ import "tzt:keys"
 @(private)
 ESCAPE_MS :: 25
 
+// ANSWER_MS is the same while the terminal answers, which it may do slowly and
+// in parts from far away.
+@(private)
+ANSWER_MS :: 250
+
 // INITIAL_WAIT_MS is how long startup waits for an initial open job before
 // drawing an empty frame first, avoiding a redundant double redraw on fast disk.
 @(private)
@@ -61,10 +66,13 @@ run :: proc(e: ^editor.Editor) -> Exit {
 
 	decoder: keys.Decoder
 	defer keys.destroy(&decoder)
+	pictures: Pictures
 	empty_reads := 0
 	for !e.quit {
 		_send(editor.draw(e))
 		_send_clipboard(e)
+		_ask(&pictures, e, &decoder)
+		_send_pictures(&pictures, e)
 		free_all(context.temp_allocator)
 		if e.quit do break
 
@@ -73,10 +81,12 @@ run :: proc(e: ^editor.Editor) -> Exit {
 			{fd = e.jobs.wake[0], events = {.IN}},
 			{fd = signals[0], events = {.IN}},
 		}
-		timeout := i32(ESCAPE_MS) if keys.waiting(&decoder) else -1
+		timeout := i32(-1)
+		if keys.waiting(&decoder) do timeout = ANSWER_MS if decoder.asked else ESCAPE_MS
 		if t := editor.timeout_ms(e); t >= 0 && (timeout < 0 || t < timeout) {
 			timeout = t
 		}
+		if len(e.graphics.queue) > 0 && !keys.waiting(&decoder) do timeout = 0
 		ready := posix.poll(&polls[0], len(polls), timeout)
 		if ready < 0 do continue // a signal; it is in the pipe
 
@@ -99,7 +109,8 @@ run :: proc(e: ^editor.Editor) -> Exit {
 		}
 		for !e.quit {
 			key := keys.next(&decoder, settle = ready == 0) or_break
-			editor.press(e, key)
+			if key.name == .Reply do _answered(&pictures, e, &decoder, key.text)
+			else do editor.press(e, key)
 		}
 		if .IN in polls[1].revents do editor.collect(e)
 		editor.tick(e)
@@ -109,9 +120,10 @@ run :: proc(e: ^editor.Editor) -> Exit {
 
 @(private)
 _measure :: proc(e: ^editor.Editor) {
-	columns, rows, _, _, ok := pty.tty_size(OUT)
+	columns, rows, width, height, ok := pty.tty_size(OUT)
 	if !ok do columns, rows = 80, 24
 	editor.set_size(e, int(rows), int(columns))
+	editor.set_cell(e, int(width / columns), int(height / rows))
 }
 
 @(private)
@@ -144,6 +156,7 @@ _send_clipboard :: proc(e: ^editor.Editor) {
 @(private)
 _leave :: proc "contextless" () {
 	if !saved.active do return
+	_forget_pictures()
 	posix.write(OUT, raw_data(string(LEAVE)), len(LEAVE))
 	posix.tcsetattr(IN, .TCSAFLUSH, &saved.termios)
 	saved.active = false

@@ -48,6 +48,7 @@ Passage :: struct {
 	start:   int,
 	outcome: Outcome, // of the tool
 	paired:  bool, // a result right below its tool: they are folded as one
+	pictured: bool, // the result has a picture, so it stays open
 	folded:  bool, // that was done, and is the person's from then on
 	info:    string, // for They, on the right
 	pieces:  [dynamic]markup.Piece,
@@ -121,7 +122,7 @@ _on_look :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 _show_page :: proc(t: ^Talk, d: ^editor.Document) {
 	page := &t.area.page
 	_follow_edits(page, d)
-	look := markup.look_of(t.a.e, d, INDENT)
+	look := markup.look_of(t.a.e, d, t.cwd, INDENT)
 	whole := markup.whole_make()
 	for &part, i in page.parts {
 		end := _part_end(page, d, i)
@@ -147,7 +148,7 @@ _show_page :: proc(t: ^Talk, d: ^editor.Document) {
 		#partial switch part.kind {
 		case .Thought:
 		case .Work, .Result:
-			if part.outcome != .Good do continue
+			if part.outcome != .Good || part.pictured do continue
 			if page.parts[i + 1].paired { // that one does it
 				part.folded = true
 				continue
@@ -285,6 +286,10 @@ TOOL_ICONS := [?]struct {
 	{"fetch", "🌐", "↓"},
 }
 
+// PICTURE starts the line of a picture that the agent sent.
+@(private)
+PICTURE :: "![image](" + markup.KEPT
+
 @(private)
 _render_work :: proc(out: ^markup.Out, text: string, look: markup.Look, data: rawptr) {
 	part := (^Passage)(data)
@@ -297,6 +302,7 @@ _render_work :: proc(out: ^markup.Out, text: string, look: markup.Look, data: ra
 			markup.put_span(out, line.start, line.end, theme.faint)
 			continue
 		}
+		if part.pictured && strings.has_prefix(body, "  " + PICTURE) && markup.put_picture(out, text, line, i, look) do continue
 		if strings.has_prefix(body, "  ") {
 			_render_output(out, text, line, i, look, part, &inside)
 			continue

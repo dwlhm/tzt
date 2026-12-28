@@ -4,7 +4,7 @@ writes, what it leaves behind, and how long a key takes.
 
 usage: e2e.py <tzt binary> [--slow]
 """
-import fcntl, os, pathlib, pty, re, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time
+import base64, fcntl, os, pathlib, pty, re, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time, unicodedata, zlib
 
 BINARY = str(pathlib.Path(sys.argv[1]).resolve())
 # The budgets of the performance law.
@@ -66,11 +66,12 @@ class Terminal:
         os.write(self.master, data if isinstance(data, bytes) else data.encode())
 
     def screen(self):
-        cells, row, column = {}, 0, 0
-        for m in re.finditer(rb"\x1b\[([?>=<]?)([0-9;:]*)([ ]?[@-~])|\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)|([^\x1b]+)", self.raw):
+        cells, row, column, top, bottom = {}, 0, 0, 0, self.rows - 1
+        for m in re.finditer(rb"\x1b\[([?>=<]?)([0-9;:]*)([ ]?[@-~])|\x1b\][^\x1b\x07]*(?:\x1b\\|\x07)|\x1b_[^\x1b]*\x1b\\|([^\x1b]+)", self.raw):
             private, numbers, final, text = m.groups()
             if text is not None:
                 for ch in text.decode("utf-8", "replace"):
+                    if unicodedata.combining(ch) or unicodedata.category(ch) == "Mn": continue
                     if ch == "\r": column = 0
                     elif ch == "\n": row += 1
                     else: cells[row, column] = ch; column += 1
@@ -81,6 +82,12 @@ class Terminal:
                 cells = {}
             elif final == b"K":
                 for c in range(column, self.columns): cells.pop((row, c), None)
+            elif final == b"r" and not private:
+                top, bottom = (int(n) - 1 for n in numbers.split(b";")) if numbers else (0, self.rows - 1)
+            elif final in (b"S", b"T"):
+                by = int(numbers or 1) * (1 if final == b"S" else -1)
+                cells = {(r - by if top <= r <= bottom else r, c): ch for (r, c), ch in cells.items()
+                         if not top <= r <= bottom or top <= r - by <= bottom}
         return ["".join(cells.get((r, c), " ") for c in range(self.columns)).rstrip() for r in range(self.rows)]
 
     def end(self, timeout=5):
@@ -273,6 +280,42 @@ with tempfile.TemporaryDirectory() as name:
     t.send("o"); t.frame()
     measure("typing in Markdown", list("the *quick* fox ") * 20)
     t.send("\x1b"); t.settle(); t.send(":q!\r"); t.end()
+
+    # Pictures, read by a process of their own; a damaged one costs only itself.
+    def png(width, height, pixel):
+        chunk = lambda kind, data: struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+        rows = b"".join(b"\0" + pixel * width for _ in range(height))
+        return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+    (work / "red.png").write_bytes(png(600, 400, b"\xff\0\0"))
+    (work / "bad.png").write_bytes(png(600, 400, b"\xff\0\0")[:-60])
+    album = work / "album.md"
+    album.write_text("top\n\n![red](red.png)\n\n![bad](bad.png)\n\nend\n")
+    t = Terminal([str(album)], rows=50, columns=100, env=env)
+    t.settle(0.5)
+    shown = "\n".join(t.screen())
+    check("▣ red\n" in shown and "▣ bad · damaged" in shown and b"48;5;196" in t.raw, "a picture is shown in cells, and a damaged one named")
+    check(b"\x1b[>0q" in t.raw and b"\x1b_G" not in t.raw, "a terminal that does not answer gets no pixels")
+    t.send("\x1bP>|XTerm(380)\x1b\\\x1b[?64;1c"); t.settle()
+    check(b"\x1b_G" not in t.raw and "\n".join(t.screen()).count("▣") == 2, "nor does one that is not known")
+    t.send(":q\r")
+    check(t.end() == 0 and b"\x1b_G" not in t.raw and given_back(t), "and nothing is taken back")
+
+    t = Terminal([str(album)], rows=50, columns=100, env=env)
+    t.settle(0.5)
+    t.send("\x1bP>|ghostty 1.2.0\x1b"); time.sleep(0.05); t.send("\\\x1b[?62;22c"); t.settle()
+    t.send("\x1b_Gi=1;OK\x1b\\\x1b[?62;22c"); t.settle(0.5)
+    sent = re.findall(rb"\x1b_G([^;\x1b]*);([^\x1b]*)\x1b\\", bytes(t.raw))[1:]
+    about = dict(part.split(b"=") for part in sent[0][0].split(b","))
+    pixels = base64.b64decode(b"".join(data for _, data in sent))
+    check(len(pixels) == int(about[b"s"]) * int(about[b"v"]) * 4 and pixels[:4] == b"\xff\0\0\xff"
+          and all(len(data) <= 4096 for _, data in sent) and [k[-1:] for k, _ in sent] == [b"1"] * (len(sent) - 1) + [b"0"],
+          "a terminal that shows pixels gets all of them, in parts")
+    shown = "\n".join(t.screen())
+    check(shown.count("\U0010eeee") == int(about[b"c"]) * int(about[b"r"]) and b"38;5;" + about[b"i"] in t.raw
+          and "album.md" in shown and "NORMAL" in shown, "and the text that says where")
+    t.send(":q\r")
+    check(t.end() == 0 and b"a=d,d=I,q=2,i=" + about[b"i"] in t.raw and given_back(t), "leaving takes them back")
 
     # The same budget where editors usually give up: one line of 10 MB.
     long_line = work / "long"

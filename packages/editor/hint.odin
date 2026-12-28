@@ -71,7 +71,7 @@ _draw_hint :: proc(e: ^Editor, row: int) {
 _measure_line :: proc(text: string, columns: int) -> (cells, end: int) {
 	buf: [glyph.SHAPE_BUFFER]u8
 	for end < len(text) {
-		_, size := utf8.decode_rune(text[end:])
+		size := glyph.first_size(text[end:])
 		shape := glyph.shape(transmute([]u8)text[end:end + size], cells, &buf)
 		if cells + shape.cells > columns do return
 		cells += shape.cells

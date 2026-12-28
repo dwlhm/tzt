@@ -94,8 +94,18 @@ Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya sec
 | `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
 | `:set wrap on\|off` | Baris panjang dilipat per kata (`on`, default) atau di-scroll horizontal (`off`) |
 | `:set auto-pair on\|off` | Kurung dan tanda kutip ditutup otomatis saat mengetik (`on`, default). Lihat [Kurung Otomatis](code-editing.md#kurung-otomatis) |
-| `:set decor on\|off` | File Markdown (`.md`, sampai 64 KB) dan percakapan agent ditampilkan rapi: judul, list, tabel, kotak kode, dan diagram Mermaid (`on`, default), atau persis seperti teksnya (`off`). Isi file tidak berubah, dan baris kursor selalu tampil apa adanya |
+| `:set decor on\|off` | File Markdown (`.md`, sampai 64 KB) dan percakapan agent ditampilkan rapi: judul, list, tabel, kotak kode, diagram Mermaid, dan [gambar](#gambar) (`on`, default), atau persis seperti teksnya (`off`). Isi file tidak berubah, dan baris kursor selalu tampil apa adanya |
 | `:set emoji on\|off` | Pakai emoji sebagai penanda di percakapan agent (`on`, default), atau tanda satu kolom (`off`) |
+
+### Gambar
+
+Gambar PNG dan JPEG tampil di tiga tempat: file gambar yang dibuka (`:e foto.png`), baris Markdown yang isinya hanya `![keterangan](foto.png)`, dan gambar yang dikirim agent.
+
+- Di kitty dan Ghostty gambarnya tampil asli. Di terminal lain, juga di dalam tmux, tampil sebagai blok berwarna.
+- Gambar dari internet tidak diunduh. Yang tampil hanya keterangannya dan `not downloaded`.
+- Tingginya paling banyak 20 baris (40 kalau file gambarnya sendiri yang dibuka), dan tidak lebih dari jumlah huruf di baris Markdown-nya.
+- File gambar yang berubah di disk dibaca lagi setelah `:e`, atau saat teks baru menyebut file itu.
+- Kalau tidak bisa ditampilkan, alasannya ada di sebelah keterangan. JPEG jenis *progressive* belum didukung.
 
 ### Mengganti tombol (`map`)
 

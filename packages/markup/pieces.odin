@@ -16,10 +16,13 @@ Look :: struct {
 	width:     int, // of a row
 	emoji:     bool,
 	indent:    string, // stands before every row
+	pictures:  editor.Pictures,
+	document:  ^editor.Document, // that this is for
+	base:      string, // the directory that addresses are seen from
 }
 
-look_of :: proc(e: ^editor.Editor, d: ^editor.Document, indent := "") -> Look {
-	return {e.theme, e.highlight, d.look.width, d.look.emoji, indent}
+look_of :: proc(e: ^editor.Editor, d: ^editor.Document, base: string, indent := "") -> Look {
+	return {e.theme, e.highlight, d.look.width, d.look.emoji, indent, e.pictures, d, base}
 }
 
 // Out takes the decor of one piece. Swaps, frames and spans must come in the

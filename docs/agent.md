@@ -54,6 +54,11 @@ with the cursor shows its text as it is, marks included.
 - Code in ` ```mermaid ` is drawn: flowcharts, sequence diagrams, and
   `xychart-beta` with bars and lines. What tzt cannot draw truthfully stays
   code, and the box around it says why. With the cursor on it you see its source.
+- Pictures that the agent sends, or names on a line of their own as
+  `![label](path.png)`, are shown (PNG and JPEG). In kitty and Ghostty you see the
+  picture itself, elsewhere coloured blocks. Nothing is downloaded: for a picture
+  on the internet you see its label and `not downloaded`, because an address can
+  tell its owner what is in your files. Sent pictures are kept in memory only.
 
 ## What is sent
 

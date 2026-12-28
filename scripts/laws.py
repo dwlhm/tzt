@@ -25,13 +25,14 @@ LAYERS = {
     "layout": {"rope", "glyph"},
     "buffer": {"rope"},
     "diff": {"rope"},
+    "picture": set(),
     "editor": KERNEL,
     "markup": {"editor", "layout"},
     "host": {"editor", "keys", "term:pty"},
     "features/all": {"editor", "features/*"},
-    "features/*": KERNEL - {"jobs", "screen"} | {"editor", "disk", "jobs", "pattern", "process", "watch", "diff", "rpc", "markup"},
+    "features/*": KERNEL - {"jobs", "screen"} | {"editor", "disk", "jobs", "pattern", "process", "watch", "diff", "rpc", "markup", "picture"},
     "testkit": {"editor", "keys", "rope", "features/all"},
-    "src/tzt": {"editor", "host", "features/all"},
+    "src/tzt": {"editor", "host", "picture", "features/all"},
 }
 # What only some packages may touch at all.
 RESERVED = {"core:thread": {"jobs"}, "term:pty": {"host"}}

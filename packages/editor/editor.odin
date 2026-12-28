@@ -37,6 +37,8 @@ Editor :: struct {
 	keymap:    Keymap,
 	gutter:   Gutter,
 	highlight: Highlight,
+	pictures:  Pictures,
+	graphics:  Graphics,
 	status:    proc(e: ^Editor, s: ^Status), // fills the status line with status_add
 	mode:      string,
 	shape:     screen.Cursor_Shape,
@@ -163,6 +165,7 @@ init :: proc(e: ^Editor) -> bool {
 	e.theme = default_theme()
 	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto, auto_pair = true, emoji = true, decor = true}
 	e.shape = .Block
+	e.graphics.cell = CELL
 	_init_panes(e, _new_document(e, "", {}, nil, nil))
 	return true
 }
@@ -187,6 +190,7 @@ destroy :: proc(e: ^Editor) {
 	delete(e.hooks)
 	delete(e.keymap.bindings)
 	delete(e.clipboard)
+	_destroy_graphics(&e.graphics)
 	if e.prompt.active do _close_prompt(e)
 	destroy_prompt(&e.prompt)
 	popup_close(e)

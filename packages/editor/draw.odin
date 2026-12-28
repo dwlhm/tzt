@@ -479,8 +479,7 @@ _draw_cluster :: proc(e: ^Editor, row, left, column, max_col: int, cluster: []u8
 _draw_line :: proc(e: ^Editor, row, column: int, text: string, style: screen.Style, max_col: int) -> int {
 	column := column
 	for rest := text; len(rest) > 0 && column < max_col; {
-		_, size := utf8.decode_rune(rest)
-		size = max(size, 1)
+		size := glyph.first_size(rest)
 		column += _draw_cluster(e, row, 0, column, max_col, transmute([]u8)rest[:size], style)
 		rest = rest[size:]
 	}

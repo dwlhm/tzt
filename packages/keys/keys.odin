@@ -26,6 +26,7 @@ Name :: enum u8 {
 	Mouse_Click, // the left button went down at Key.row, Key.col
 	Mouse_Scroll_Up,
 	Mouse_Scroll_Down,
+	Reply, // no key: Key.text is what the terminal answered
 }
 
 Mod :: enum u8 {
@@ -47,6 +48,9 @@ Key :: struct {
 Decoder :: struct {
 	bytes: [dynamic]u8,
 	read:  int, // bytes already turned into keys
+	// The terminal was asked something, so what starts like an answer is one and
+	// not Alt with a letter.
+	asked: bool,
 }
 
 PASTE_START :: "\x1b[200~"
@@ -76,7 +80,14 @@ next :: proc(d: ^Decoder, settle := false) -> (key: Key, ok: bool) {
 		rest := string(d.bytes[d.read:])
 		size: int
 		known: bool
-		key, size, known = _decode(rest)
+		if d.asked {
+			key, size, known = _decode_reply(rest)
+			if size == 0 && _starts_reply(rest, settle) {
+				if len(rest) < REPLY_MAX do return {}, false
+				size = len(rest) // no terminal says that much
+			}
+		}
+		if size == 0 do key, size, known = _decode(rest)
 		if size == 0 {
 			if !settle || strings.has_prefix(rest, PASTE_START) do return {}, false
 			key, size, known = {name = .Escape}, 1, true
@@ -86,6 +97,42 @@ next :: proc(d: ^Decoder, settle := false) -> (key: Key, ok: bool) {
 		if known do return key, true
 	}
 	return {}, false
+}
+
+@(private)
+REPLY_MAX :: 1024
+
+// How answers start: the name of the terminal, what it says about pictures,
+// and what it is, which every terminal answers.
+REPLY_NAME :: "\x1bP>|"
+REPLY_PICTURE :: "\x1b_G"
+REPLY_KIND :: "\x1b[?"
+
+// _starts_reply tells whether s is an answer that goes on. Its first bytes may
+// also be a key, and with settle they are.
+@(private)
+_starts_reply :: proc(s: string, settle: bool) -> bool {
+	for start in ([]string{REPLY_NAME, REPLY_PICTURE, REPLY_KIND}) {
+		if strings.has_prefix(s, start) || !settle && strings.has_prefix(start, s) do return true
+	}
+	return false
+}
+
+// _decode_reply reads a whole answer. Size 0: s is none, or not all of it.
+@(private)
+_decode_reply :: proc(s: string) -> (key: Key, size: int, known: bool) {
+	if strings.has_prefix(s, REPLY_KIND) {
+		end := len(REPLY_KIND)
+		for end < len(s) && (s[end] >= '0' && s[end] <= '9' || s[end] == ';') do end += 1
+		if end == len(s) do return
+		return {name = .Reply, text = s[:end + 1]}, end + 1, s[end] == 'c'
+	}
+	if strings.has_prefix(s, REPLY_NAME) || strings.has_prefix(s, REPLY_PICTURE) {
+		END :: "\x1b\\"
+		end := strings.index(s, END)
+		if end >= 0 do return {name = .Reply, text = s[:end]}, end + len(END), true
+	}
+	return
 }
 
 // _decode reads one key from the front of s. Size 0: s ends too early.

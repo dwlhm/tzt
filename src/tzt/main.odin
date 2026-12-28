@@ -6,12 +6,14 @@ import "core:sys/posix"
 import "tzt:editor"
 import "tzt:features/all"
 import "tzt:host"
+import "tzt:picture"
 
 USAGE :: "usage: tzt [file or directory]"
 
 main :: proc() {
 	ignore := posix.sigaction_t{sa_handler = auto_cast posix.SIG_IGN}
 	posix.sigaction(.SIGPIPE, &ignore, nil)
+	if len(os.args) > 2 && os.args[1] == picture.FLAG do os.exit(picture.serve(os.args[1:]))
 	if len(os.args) > 2 || len(os.args) == 2 && (os.args[1] == "--help" || os.args[1] == "-h") {
 		fmt.eprintln(USAGE)
 		os.exit(0 if len(os.args) == 2 else 2)

@@ -1,5 +1,7 @@
 package keys_tests
 
+import "core:fmt"
+import "core:strings"
 import "core:testing"
 import "tzt:keys"
 
@@ -68,6 +70,47 @@ bytes_that_are_no_key_are_skipped :: proc(t: ^testing.T) {
 	key, ok := keys.next(&d)
 	testing.expect(t, ok)
 	testing.expect_value(t, key, keys.Key{char = 'q'})
+}
+
+// Once the terminal was asked, no part of what it says is taken for a key,
+// however it arrives.
+@(test)
+answers_are_no_keys :: proc(t: ^testing.T) {
+	answers := "\x1bP>|ghostty 1.2\x1b\\\x1b_Gi=1;OK\x1b\\\x1b[?62;22c"
+	want := []string{"\x1bP>|ghostty 1.2", "\x1b_Gi=1;OK", "\x1b[?62;22c"}
+	for cut in 0 ..= len(answers) {
+		d := keys.Decoder{asked = true}
+		defer keys.destroy(&d)
+		got := make([dynamic]string, context.temp_allocator)
+		for part in ([]string{answers[:cut], answers[cut:], "q"}) {
+			keys.feed(&d, transmute([]u8)part)
+			for key in keys.next(&d) do append(&got, strings.clone(key.text, context.temp_allocator) if key.name == .Reply else fmt.tprint(key.char))
+		}
+		testing.expectf(t, len(got) == 4 && got[3] == "q", "cut at %d: %q", cut, got[:])
+		for text, i in want do testing.expect_value(t, got[i], text)
+	}
+
+	// Keys that start like an answer are still keys when nothing follows.
+	for c in ([]struct {
+		bytes: string,
+		want:  keys.Key,
+	}{{"\x1b", {name = .Escape}}, {"\x1bP", {char = 'P', mods = {.Alt}}}, {"\x1b_", {char = '_', mods = {.Alt}}}}) {
+		d := keys.Decoder{asked = true}
+		defer keys.destroy(&d)
+		keys.feed(&d, transmute([]u8)c.bytes)
+		_, early := keys.next(&d)
+		testing.expect(t, !early)
+		key, ok := keys.next(&d, settle = true)
+		testing.expect(t, ok)
+		testing.expect_value(t, key, c.want)
+	}
+
+	// An answer without an end does not hold up the keyboard for ever.
+	d := keys.Decoder{asked = true}
+	defer keys.destroy(&d)
+	keys.feed(&d, transmute([]u8)strings.concatenate({"\x1b_G", strings.repeat("x", 2000, context.temp_allocator)}, context.temp_allocator))
+	_, ok := keys.next(&d, settle = true)
+	testing.expect(t, !ok && !keys.waiting(&d))
 }
 
 @(test)

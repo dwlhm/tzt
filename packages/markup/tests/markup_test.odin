@@ -31,7 +31,7 @@ show :: proc(s: ^Stage, text: string, columns := 40, indent := "", rows := 40) {
 @(private = "file")
 again :: proc(s: ^Stage, indent := "") {
 	d := s.e.current
-	markup.refresh(&s.pieces, testkit.text(s), markup.look_of(&s.e, d, indent))
+	markup.refresh(&s.pieces, testkit.text(s), markup.look_of(&s.e, d, "", indent))
 	whole := markup.whole_make()
 	markup.add_pieces(&whole, s.pieces[:])
 	markup.show_whole(d, &whole)
@@ -153,7 +153,7 @@ random_edits :: proc(t: ^testing.T) {
 		editor.insert(&s.e, start, end, rand.choice(PARTS))
 		again(&s)
 		fresh: [dynamic]markup.Piece
-		markup.refresh(&fresh, testkit.text(&s), markup.look_of(&s.e, d))
+		markup.refresh(&fresh, testkit.text(&s), markup.look_of(&s.e, d, ""))
 		testing.expect_value(t, len(fresh), len(s.pieces))
 		for piece, i in fresh {
 			same := len(piece.swaps) == len(s.pieces[i].swaps) && len(piece.spans) == len(s.pieces[i].spans) && piece.bytes == s.pieces[i].bytes

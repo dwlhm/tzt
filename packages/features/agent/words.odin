@@ -3,6 +3,7 @@ package agent
 // What an agent says, as text a person can trust to be what they see. All of
 // this runs on the agent's own thread, so that it costs the editor nothing.
 
+import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
 import "core:slice"
@@ -22,6 +23,7 @@ DIFF_MAX :: 2 * 1024 * 1024
 Details :: struct {
 	id, title, kind, status: Maybe(string), // the allocator of the message
 	places, input, content:  Maybe(string), // whole lines
+	pictures:                [dynamic][]u8, // the files of those in content, or of what is said
 }
 
 // _read_details is for rpc.Prepare.
@@ -34,6 +36,12 @@ _read_details :: proc(m: ^rpc.Message) {
 	case "session/update":
 		call, _ = params["update"].(json.Object)
 		what, _ := call["sessionUpdate"].(json.String)
+		if what == "agent_message_chunk" {
+			said: Details
+			_read_picture(&said, call["content"])
+			if len(said.pictures) > 0 do m.extra = new_clone(said)
+			return
+		}
 		if what != "tool_call" && what != "tool_call_update" do return
 	case "session/request_permission":
 		call, _ = params["toolCall"].(json.Object)
@@ -60,15 +68,35 @@ _read_details :: proc(m: ^rpc.Message) {
 		details.input = _take_words(&b)
 	}
 	if content, ok := call["content"].(json.Array); ok {
-		for entry in content do _write_content(&b, entry)
+		for entry in content {
+			block, _ := entry.(json.Object)
+			if type, _ := block["type"].(json.String); type == "content" && _read_picture(&details, block["content"]) do continue
+			_write_content(&b, entry)
+		}
 		details.content = _take_words(&b)
 	}
 	m.extra = new_clone(details)
 }
 
+// _read_picture takes the picture out of a content block, if it is one.
+@(private)
+_read_picture :: proc(details: ^Details, value: json.Value) -> bool {
+	block, _ := value.(json.Object)
+	if type, _ := block["type"].(json.String); type != "image" do return false
+	data, _ := block["data"].(json.String)
+	// The decoder takes only whole groups for granted.
+	if data == "" || len(data) % 4 != 0 do return false
+	file, err := base64.decode(data)
+	if err != nil do return false
+	append(&details.pictures, file)
+	return true
+}
+
 @(private)
 _free_details :: proc(extra: rawptr) {
 	details := (^Details)(extra)
+	for file in details.pictures do delete(file)
+	delete(details.pictures)
 	for text in ([?]Maybe(string){details.title, details.kind, details.places, details.input, details.content}) {
 		if made, ok := text.?; ok do delete(made)
 	}
@@ -134,8 +162,8 @@ _write_diff :: proc(b: ^strings.Builder, old, new: string) {
 	_end_line(b)
 }
 
-// _block_text returns what a content block shows. Pictures and sound are only
-// named, and nothing is fetched.
+// _block_text returns what a content block shows. Sound is only named, like a
+// picture that _read_picture does not take, and nothing is fetched.
 @(private)
 _block_text :: proc(value: json.Value) -> string {
 	block, _ := value.(json.Object)

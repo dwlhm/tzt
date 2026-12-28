@@ -282,7 +282,7 @@ the_largest_diagram_is_drawn_fast :: proc(t: ^testing.T) {
 	s: Stage
 	show(&s, "")
 	defer stop(&s)
-	look := markup.look_of(&s.e, s.e.current)
+	look := markup.look_of(&s.e, s.e.current, "")
 	look.width = 400
 	best := time.Duration(max(i64))
 	for _ in 0 ..< 5 {

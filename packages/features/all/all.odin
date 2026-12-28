@@ -11,6 +11,7 @@ import "tzt:features/directory"
 import "tzt:features/ex"
 import "tzt:features/file"
 import "tzt:features/git"
+import "tzt:features/images"
 import "tzt:features/lists"
 import "tzt:features/lsp"
 import "tzt:features/markdown"
@@ -38,10 +39,12 @@ All :: struct {
 	session:  ^session.Session,
 	agent:    ^agent.Agent,
 	markdown: ^markdown.Markdown,
+	images:   ^images.Images,
 }
 
 add :: proc(e: ^editor.Editor) -> All {
 	p := provider.add(e) // first: user CLI sources can add or override schemes
+	im := images.add(e) // before all that makes decor
 	g := git.add(e)
 	ag := agent.add(e)
 	directory.add(e)
@@ -58,12 +61,13 @@ add :: proc(e: ^editor.Editor) -> All {
 	s := session.add(e)
 	c := config.add(e)
 	sy := syntax.add(e)
-	return {v, search.add(e), c, sy, l, p, pr, li, b, f, g, s, ag, markdown.add(e)}
+	return {v, search.add(e), c, sy, l, p, pr, li, b, f, g, s, ag, markdown.add(e), im}
 }
 
 remove :: proc(a: All) {
 	agent.remove(a.agent)
 	markdown.remove(a.markdown)
+	images.remove(a.images)
 	project.remove(a.project)
 	lists.remove(a.lists)
 	buffers.remove(a.buffers)
@@ -80,6 +84,7 @@ remove :: proc(a: All) {
 
 // begin is called once after add; named: the person gave something to open.
 begin :: proc(a: All, named: bool) {
+	images.begin()
 	session.begin(a.session, named)
 }
 

@@ -42,6 +42,13 @@ at :: proc(r: ^Reader, offset: int) -> []u8 {
 	return rest[:segment.grapheme_next(string(rest), 0)]
 }
 
+// first_size returns how long the first cluster of text is.
+first_size :: proc(text: string) -> int {
+	if len(text) <= 1 do return len(text)
+	if _plain(text[0]) && text[1] < utf8.RUNE_SELF || text[0] == '\r' || text[0] == '\n' do return 1
+	return segment.grapheme_next(text[:min(MAX_BYTES, len(text))], 0)
+}
+
 // next returns the offset after the cluster that starts at offset.
 next :: proc(text: ^rope.Node, offset: int) -> int {
 	r := Reader{text = text}
