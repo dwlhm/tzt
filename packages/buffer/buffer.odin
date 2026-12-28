@@ -186,6 +186,15 @@ redo :: proc(b: ^Buffer) -> (at: int, ok: bool) {
 	return _step(b, &b.redo, &b.undo)
 }
 
+// forget_steps makes the text as it is the first one there was.
+forget_steps :: proc(b: ^Buffer) {
+	_forget(b, &b.undo)
+	_forget(b, &b.redo)
+	rope.release(b.pool, b.tail)
+	b.tail = nil
+	group_end(b)
+}
+
 Undo_Entry :: struct {
 	text: ^rope.Node,
 	at:   int,

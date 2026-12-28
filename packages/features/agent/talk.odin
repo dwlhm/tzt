@@ -368,7 +368,7 @@ _advance :: proc(t: ^Talk) {
 		_open_session(t)
 	case .Starting, .Opening:
 	case .Ready:
-		if !turn.photographed do return
+		if !turn.photographed || t.choosing != 0 do return
 		turn.phase = .Running
 		_ask(t, .Prompt, "session/prompt", fmt.tprintf(
 			`{{"sessionId":"%s","prompt":[{{"type":"text","text":"%s"}}]}}`, rpc.escape(t.session), turn.message,
@@ -458,6 +458,11 @@ _close_turn :: proc(t: ^Talk, again: string) {
 _cmd_cancel :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 	t := _talk_here((^Agent)(data))
 	turn := _turn(t) if t != nil else nil
+	if t != nil && t.replay.id != "" {
+		_stop_replay(t)
+		editor.say(e, "Not loaded")
+		return
+	}
 	if turn == nil {
 		editor.fail(e, "No agent is answering")
 		return

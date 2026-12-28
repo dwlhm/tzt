@@ -60,7 +60,7 @@ _cmd_send :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 		return
 	}
 	text := strings.to_string(b)
-	if turn := _turn(t); turn != nil {
+	if _hears(t) {
 		append(&t.next, strings.clone(text))
 		editor.say(e, "%s is still at work; this is in the next prompt", t.name)
 		return

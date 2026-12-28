@@ -29,11 +29,18 @@ _cmd_list :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		_say_no_recipe(a)
 		return
 	}
-	if d := editor.find_document(e, LIST); d != nil && editor.modified(d) {
-		editor.show(e, d) // what was deleted there waits for :w
-		return
-	}
+	if _list_waits(a) do return
 	_show_list(a, _file_before(e))
+}
+
+// _list_waits shows the list if lines were deleted there and not saved.
+@(private)
+_list_waits :: proc(a: ^Agent) -> bool {
+	d := editor.find_document(a.e, LIST)
+	if d == nil || !editor.modified(d) do return false
+	editor.show(a.e, d)
+	editor.say(a.e, "The list was changed: :w ends what was deleted, u takes it back")
+	return true
 }
 
 // _show_list shows the list to a person who comes from the file from, and asks
@@ -206,6 +213,10 @@ _has_line :: proc(lines: []string, text: string) -> bool {
 // _end_deleted ends the conversations whose lines are gone from the list d.
 @(private)
 _end_deleted :: proc(a: ^Agent, d: ^editor.Document) {
+	if editor.modified(d) { // nobody was asked about what is deleted now
+		editor.fail(a.e, "Nothing ended: the list was changed meanwhile. :w does it")
+		return
+	}
 	menu := _menu_of(d)
 	lines := _rows(d.text)
 	ended := 0

@@ -67,6 +67,7 @@ _was_listed :: proc(t: ^Talk, result: json.Object, why: string, failed: bool) {
 	first := t.listing == 1
 	if failed {
 		t.listing = 0
+		_show_agents(a)
 		editor.fail(a.e, "%s does not list its conversations: %s", t.name, rpc.one_line(why))
 		return
 	}
@@ -106,7 +107,7 @@ _list_earlier :: proc(a: ^Agent, menu: ^Menu) {
 			t := _last_used(a, recipe.name)
 			if t != nil && t.state == .Ready && !t.can_list do continue
 			title(menu, theme, &titled)
-			if t != nil && t.link != nil do _add_line(menu, fmt.tprintf("  … asking %s", recipe.name), theme.faint)
+			if t != nil && (t.listing > 0 || t.state == .Starting || t.state == .Opening) do _add_line(menu, fmt.tprintf("  … asking %s", recipe.name), theme.faint)
 			else do _add_line(menu, fmt.tprintf("  … show those with %s", recipe.name), {}, "agent-earlier", recipe.name)
 			continue
 		}
@@ -145,9 +146,11 @@ _age :: proc(updated: string) -> string {
 @(private)
 _cmd_earlier :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 	a := (^Agent)(data)
+	if _list_waits(a) do return
 	from := _file_before(e)
 	t := _want_talk(a, strings.trim_space(arguments))
 	if t == nil do return
+	if t.state == .Connected do _open_session(t) // it had no session, as before a login
 	_wake(t)
 	_show_list(a, from)
 }
@@ -203,18 +206,35 @@ _begin_replay :: proc(t: ^Talk, id: string) {
 	t.kind, t.fresh = .Prompt, false
 }
 
+// _stop_replay is for a person who does not want to wait. What the agent still
+// tells is about a session that is not the one at hand any more.
+@(private)
+_stop_replay :: proc(t: ^Talk) {
+	begun := t.state == .Opening && t.session != "" // else it is still to be asked for
+	_end_replay(t, loaded = false)
+	if begun do _open_session(t)
+	_tell(t)
+}
+
 // _end_replay opens the prompt again, below what was told.
 @(private)
-_end_replay :: proc(t: ^Talk) {
+_end_replay :: proc(t: ^Talk, loaded: bool) {
 	if t.replay.id == "" do return
+	d := _document(t)
+	typed := d != nil && d.state != t.touched
+	if typed do _put_note(t, .Note, "[what was typed above while %s loaded was not sent]", t.name)
 	replay := t.replay
 	t.replay = {}
 	t.replayed ||= replay.any
+	if !loaded {
+		delete(t.title)
+		t.title = ""
+	}
 	for tool in t.tools do _free_tool(tool)
 	clear(&t.tools)
-	if replay.any do _show_prompt(t, "")
+	if replay.any || typed do _show_prompt(t, "")
 	else do _open_prompt(t, "")
-	if d := _document(t); d != nil do editor.move(d, rope.length(d.text))
+	if d != nil do editor.move(d, rope.length(d.text))
 	delete(replay.id)
 }
 

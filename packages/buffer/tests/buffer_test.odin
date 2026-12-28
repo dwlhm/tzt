@@ -18,6 +18,34 @@ insert :: proc(b: ^buffer.Buffer, at: int, text: string) {
 }
 
 @(test)
+forgotten_steps_do_not_come_back :: proc(t: ^testing.T) {
+	pool: rope.Pool
+	rope.pool_init(&pool)
+	defer rope.pool_destroy(&pool)
+	b: buffer.Buffer
+	buffer.init(&b, &pool, nil)
+	defer buffer.destroy(&b)
+
+	insert(&b, 0, "one")
+	insert(&b, 3, " two")
+	more := rope.from_bytes(&pool, transmute([]u8)string("!"))
+	defer rope.release(&pool, more)
+	buffer.extend(&b, more)
+	buffer.undo(&b)
+	state := b.state
+	buffer.forget_steps(&b)
+	_, undone := buffer.undo(&b)
+	_, redone := buffer.redo(&b)
+	testing.expect(t, !undone && !redone)
+	expect_text(t, &b, "one!")
+	testing.expect_value(t, b.state, state)
+
+	insert(&b, 0, "x")
+	buffer.undo(&b)
+	expect_text(t, &b, "one!")
+}
+
+@(test)
 history_and_refusals :: proc(t: ^testing.T) {
 	pool: rope.Pool
 	rope.pool_init(&pool)

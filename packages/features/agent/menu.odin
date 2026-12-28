@@ -56,6 +56,7 @@ _open_menu :: proc(e: ^editor.Editor, path: string, menu: ^Menu, at: int, save: 
 	source := editor.Source{follow = _follow_menu, forget = _forget_menu, save = save, dismissable = true}
 	d := editor.new_scratch(e, path, source, menu, transmute([]u8)_menu_text(menu))
 	if d == nil do return
+	buffer.forget_steps(&d.buffer) // to the menu that was there before
 	d.bare = true
 	editor.move(d, rope.line_start(d.text, at))
 	_color_menu(d, menu)
@@ -108,6 +109,7 @@ _renew_menu :: proc(e: ^editor.Editor, d: ^editor.Document, menu: ^Menu) {
 			break
 		}
 	}
+	buffer.forget_steps(&d.buffer) // u is for what the person deletes
 	d.saved = d.state
 	menu.talk, menu.from = old.talk, old.from
 	_forget_menu(old)

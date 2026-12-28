@@ -48,6 +48,7 @@ MODE :: "mode"
 @(private)
 Chosen :: struct {
 	id, value: string,
+	tries:     int, // in this session, see _choose_again
 }
 
 // Order is a command that the agent takes at the start of a prompt.
@@ -82,13 +83,21 @@ _free_orders :: proc(orders: ^[dynamic]Order) {
 	clear(orders)
 }
 
+// _forget_asked forgets the changes that are not answered yet.
+@(private)
+_forget_asked :: proc(t: ^Talk) {
+	for _, chosen in t.asked_for do _free_chosen(chosen)
+	clear(&t.asked_for)
+	for &chosen in t.chosen do chosen.tries = 0
+	t.choosing = 0
+}
+
 @(private)
 _forget_settings :: proc(t: ^Talk) {
 	_free_settings(&t.settings)
 	delete(t.first_mode)
 	t.first_mode = ""
-	for _, chosen in t.asked_for do _free_chosen(chosen)
-	clear(&t.asked_for)
+	_forget_asked(t)
 	if t.area != nil do _free_orders(&t.area.orders)
 	_show_settings(t)
 }
@@ -169,6 +178,7 @@ _read_choices :: proc(choices: ^[dynamic]Choice, list: json.Value, id: string) {
 // _setting returns the first setting with this id or category, or nil.
 @(private)
 _setting :: proc(t: ^Talk, what: string) -> ^Setting {
+	if what == "" do return nil // many have no category
 	for &setting in t.settings do if setting.id == what do return &setting
 	for &setting in t.settings do if setting.category == what do return &setting
 	return nil
@@ -213,7 +223,7 @@ _show_settings :: proc(t: ^Talk) {
 @(private)
 _set :: proc(t: ^Talk, setting: ^Setting, value: string) {
 	session, id, to := rpc.escape(t.session), rpc.escape(setting.id), rpc.escape(value)
-	t.asked_for[t.next_id + 1] = {strings.clone(setting.id), strings.clone(value)}
+	t.asked_for[t.next_id + 1] = {id = strings.clone(setting.id), value = strings.clone(value)}
 	switch setting.method {
 	case .Option: _ask(t, .Set, "session/set_config_option", fmt.tprintf(`{{"sessionId":"%s","configId":"%s","value":"%s"}}`, session, id, to))
 	case .Mode: _ask(t, .Set, "session/set_mode", fmt.tprintf(`{{"sessionId":"%s","modeId":"%s"}}`, session, to))
@@ -225,25 +235,63 @@ _set :: proc(t: ^Talk, setting: ^Setting, value: string) {
 @(private)
 _was_set :: proc(t: ^Talk, number: int, result: json.Object, why: string, failed: bool) {
 	_, asked_for := delete_key(&t.asked_for, number)
+	again := number == t.choosing
+	if again {
+		t.choosing = 0
+		_expect_nothing(t)
+	}
 	if failed {
+		if again do _refused_again(t, asked_for, why)
 		_free_chosen(asked_for)
 		editor.fail(t.a.e, "%s: %s", t.name, rpc.one_line(why))
+		if again do _choose_again(t)
 		return
 	}
 	// The older methods answer with nothing.
 	if "configOptions" in result do _learn_settings(t, result)
 	else do _now_is(t, asked_for.id, asked_for.value)
+	if again {
+		_free_chosen(asked_for)
+		_choose_again(t)
+		return
+	}
 	_remember_choice(t, asked_for)
 	if setting := _setting(t, asked_for.id); setting != nil do editor.say(t.a.e, "%s: %s is %s", t.name, setting.name, _name_of(setting))
 }
 
-// _choose_again gives a new session what the person chose for the one before.
+// _choose_again gives a new session what the person chose for the one before,
+// and goes on with the prompt after that. One choice can change what else there
+// is to choose, so each waits for the answer to the one before, and all are
+// looked at again then.
 @(private)
 _choose_again :: proc(t: ^Talk) {
-	for chosen in t.chosen {
+	TRIES_MAX :: 2 // choices may undo each other
+	for &chosen in t.chosen {
 		setting := _setting(t, chosen.id)
-		if setting != nil && setting.value != chosen.value do _set(t, setting, chosen.value)
+		if setting == nil || setting.value == chosen.value || chosen.tries == TRIES_MAX do continue
+		chosen.tries += 1
+		_set(t, setting, chosen.value)
+		t.choosing = t.next_id
+		_expect_within(t, t.a.start_ms)
+		return
 	}
+	_advance(t) // it tells, too
+}
+
+// _refused_again is for a choice that the agent does not take any more. What was
+// to be sent with it goes back to the person, who sees what is chosen now.
+@(private)
+_refused_again :: proc(t: ^Talk, refused: Chosen, why: string) {
+	for chosen, i in t.chosen do if chosen.id == refused.id && chosen.value == refused.value {
+		_free_chosen(chosen)
+		ordered_remove(&t.chosen, i)
+		break
+	}
+	if turn := _turn(t); turn == nil || turn.phase != .Preparing do return
+	setting := _setting(t, refused.id)
+	_put_note(t, .Trouble, "[not sent: %s refused %s: %s]", t.name, setting.name if setting != nil else "a choice", why)
+	if t.taking != nil do sync.atomic_store(&t.taking.cancelled, true)
+	_end_turn(t)
 }
 
 // _remember_choice owns choice from then on.
@@ -265,7 +313,12 @@ _free_chosen :: proc(chosen: Chosen) {
 
 @(private)
 _cmd_set :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
-	t := _want_talk((^Agent)(data), "")
+	a := (^Agent)(data)
+	if menu := _menu_of(e.current); menu != nil && menu.talk != 0 && _talk_of(a, menu.talk) == nil {
+		editor.fail(e, "The conversation of these settings has ended")
+		return
+	}
+	t := _want_talk(a, "")
 	if t == nil do return
 	if t.state != .Ready {
 		_wake(t)
@@ -278,6 +331,10 @@ _cmd_set :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 	}
 	wanted := strings.trim_space(arguments)
 	id, _, value := strings.partition(wanted, " ")
+	for known in t.settings do if len(known.id) > len(id) && strings.has_prefix(wanted, known.id) { // it has a blank
+		rest := wanted[len(known.id):]
+		if rest == "" || rest[0] == ' ' do id, value = known.id, rest
+	}
 	value = strings.trim_space(value)
 	setting := _setting(t, id)
 	if id != "" && setting == nil {
@@ -290,7 +347,9 @@ _cmd_set :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 		_show_menu(t, setting)
 		return
 	}
-	for choice in setting.choices do if choice.id == value || strings.equal_fold(choice.name, value) {
+	// The name of one may be the id of another; the menu uses ids.
+	for by_id in ([?]bool{true, false}) do for choice in setting.choices {
+		if by_id ? choice.id != value : !strings.equal_fold(choice.name, value) do continue
 		if menu := _menu_of(e.current); menu != nil && menu.talk != 0 do t.a.closing = e.current.id
 		_set(t, setting, choice.id)
 		return

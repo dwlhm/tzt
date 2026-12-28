@@ -16,8 +16,10 @@ agent agy agy acp
 ```
 
 The program starts when you open the conversation, in the directory tzt was
-started in, and ends when you close the conversation (`:bd`) or quit tzt. It is
-told nothing before your first `:w`. Going to another file does not stop it.
+started in, and ends when you close the conversation (`:bd`) or quit tzt. Before
+your first `:w` it gets that directory and what you choose from its settings and
+earlier conversations, but no prompt and no file names. Going to another file
+does not stop it.
 
 ## Keys and commands
 
@@ -86,8 +88,9 @@ changes; see [Review and undo](#review-and-undo).
 Below `Earlier` are conversations from before, for agents that keep them, also
 those you had in the agent's own program in this directory. `Enter` on one has
 the agent tell it again, and you go on where it ended. An agent that does not
-run yet has to be started for that: `Enter` on `… show those with agy`. Turns
-from before cannot be reviewed or undone.
+run yet has to be started for that: `Enter` on `… show those with agy`. While it
+is told nothing can be sent; `:agent-cancel` stops it. Turns from before cannot
+be reviewed or undone.
 
 The agent decides what it keeps. Some, such as OpenCode, also keep a
 conversation in which nothing was said, so opening one there leaves an entry.
@@ -102,7 +105,8 @@ some modes let the agent do more without asking you.
 `Ctrl-g m` opens a list; `Enter` on a line chooses it and `Esc` leaves. With
 words it goes without the list: `:agent-set mode plan`, `:agent-set model` and a
 name. A choice for the model can change what else there is to choose. When the
-agent has to be started anew, tzt chooses the same again.
+agent has to be started anew, tzt chooses the same again before it sends your
+prompt. If the agent refuses one of them, the prompt comes back to you unsent.
 
 `/` at the start of a prompt shows the commands of the agent. Go on typing to
 find one, `Ctrl-n` and `Ctrl-p` move, `Enter` or `Tab` takes it. In such a prompt

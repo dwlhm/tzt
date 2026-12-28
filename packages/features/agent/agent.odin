@@ -100,6 +100,7 @@ Talk :: struct {
 	first_mode: string, // that the session started in
 	chosen:     [dynamic]Chosen, // by the person, the latest last
 	asked_for:  map[int]Chosen, // by the number of the request; see _set
+	choosing:   int, // the request that _choose_again waits for, or 0
 	can_list:   bool, // the agent tells its earlier sessions
 	can_load:   bool, // and tells one again
 	listing:    int, // the page of that list that is asked for; 0: none is
@@ -509,6 +510,7 @@ _on_save :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 			// It was saved as a file, and is one from now on. Its area is gone.
 			t.area, t.document = nil, 0
 			editor.set_notice(d, "")
+			editor.set_traits(d, "", "")
 			markup.hide_whole(d)
 			d.bare, d.measure, d.growing, d.look = false, 0, false, {}
 			_drop_talk(t)
@@ -543,8 +545,8 @@ _on_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
 	for t in a.talks do if t.document == d.id {
 		_show_page(t, d)
-		if turn := _turn(t); turn != nil && d.state != t.touched && e.current == d {
-			editor.say(e, "%s is still answering: what is typed now is not sent", t.name)
+		if _hears(t) && d.state != t.touched && e.current == d {
+			editor.say(e, "%s is still %s: what is typed now is not sent", t.name, "answering" if _turn(t) != nil else "loading")
 		}
 		return
 	}
