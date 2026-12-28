@@ -63,6 +63,41 @@ figure_of :: proc(f: Flow, line: int) -> ^Figure {
 	return figure
 }
 
+// cursor_row returns the start of the row that a cursor at offset is shown in.
+// It differs from row_start in a figure: each of its lines has a share of the
+// rows, so that a cursor that goes through the lines goes through the figure.
+cursor_row :: proc(f: Flow, offset: int) -> int {
+	line := rope.line_of(f.text, offset)
+	figure := figure_of(f, line)
+	if figure == nil do return row_start(f, offset)
+	first, last := _share(figure, line)
+	start := rope.line_start(f.text, line)
+	row := min(first + offset - start, last)
+	if offset > start && offset >= glyph.prev(f.text, rope.line_end(f.text, line)) do row = last
+	return figure.start + row
+}
+
+// _share returns the first and last row of figure that are for line. Lines
+// share a row where there are more of them.
+@(private)
+_share :: proc(figure: ^Figure, line: int) -> (first, last: int) {
+	count, index := figure.last - figure.first + 1, line - figure.first
+	first = index * figure.rows / count
+	return first, max((index + 1) * figure.rows / count - 1, first)
+}
+
+@(private)
+_at_figure_row :: proc(f: Flow, figure: ^Figure, row: int) -> int {
+	count := figure.last - figure.first + 1
+	line := figure.first + ((row + 1) * count - 1) / figure.rows
+	first, last := _share(figure, line)
+	start, end := rope.line_start(f.text, line), rope.line_end(f.text, line)
+	if row == first || start == end do return start
+	final := glyph.prev(f.text, end)
+	if row == last || final == start do return final
+	return glyph.floor(f.text, min(start + row - first, glyph.prev(f.text, final)))
+}
+
 // frame_of returns the frame of line, nil when there is none.
 frame_of :: proc(f: Flow, line: int) -> ^Frame {
 	if f.decor == nil do return nil

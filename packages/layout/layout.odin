@@ -191,10 +191,10 @@ row_column :: proc(f: Flow, start, offset: int) -> int {
 
 // at_row_column returns the offset of what is at column in the row that starts
 // at start. Left of the text that is its start, and right of it the end of the
-// line, or the last character when the line goes on in the next row. All of a
-// figure is the start of its text.
+// line, or the last character when the line goes on in the next row. In a figure
+// it is the last character that cursor_row has in that row or above it.
 at_row_column :: proc(f: Flow, start, column: int) -> int {
-	if figure := figure_of(f, rope.line_of(f.text, start)); figure != nil do return figure.start
+	if figure := figure_of(f, rope.line_of(f.text, start)); figure != nil do return _at_figure_row(f, figure, start - figure.start)
 	_, prefix := row_prefix(f, start)
 	end, last := row_end(f, start)
 	at, _ := _walk(f, start, end, max(column - prefix, 0))

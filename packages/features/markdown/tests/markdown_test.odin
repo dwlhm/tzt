@@ -24,7 +24,11 @@ a_file_is_shown_with_a_form :: proc(t: ^testing.T) {
 	testkit.start(&k, 20, 24)
 	defer testkit.stop(&k)
 	testkit.open(&k, fmt.tprintf("%s/a.md", dir))
-	rows(t, &k, "  1 # Head", "  2 ────────────────────", "  3 A word.", "  4", "  5 ╭─ odin ────────────","  6 │ x := 1", "  7 ╰───────────────────")
+	rows(t, &k, "  1 Head", "  2 ────────────────────", "  3 A word.", "  4", "  5 ╭─ odin ────────────","  6 │ x := 1", "  7 ╰───────────────────")
+	testkit.press(&k, "i")
+	testing.expect_value(t, testkit.row(&k, 0), "  1 # Head")
+	testkit.press(&k, "\x1b")
+	testing.expect_value(t, testkit.row(&k, 0), "  1 Head")
 
 	// It follows edits, undo, and the width.
 	testkit.press(&k, "Gonew *one*\x1bgg")
@@ -58,7 +62,6 @@ a_long_file_is_shown_as_it_is :: proc(t: ^testing.T) {
 	testkit.start(&k, 20, 40)
 	defer testkit.stop(&k)
 	testkit.open(&k, fmt.tprintf("%s/a.md", dir))
-	// Row 3 is never the line with the cursor, which shows its marks anyway.
 	testing.expect_value(t, testkit.row(&k, 3)[5:], "some bold words")
 	testkit.press(&k, "yyp")
 	testing.expect_value(t, testkit.row(&k, 3)[5:], "some **bold** words")

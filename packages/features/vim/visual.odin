@@ -48,7 +48,7 @@ _show_block :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text) {
 	}
 	block := _block(e, v, t)
 	// Wherever drawing scrolls to, the cursor's row is in view.
-	row, rows := layout.row_start(t.flow, d.view.cursor), editor.text_rows(e)
+	row, rows := layout.cursor_row(t.flow, d.view.cursor), editor.text_rows(e)
 	first := max(block.first, line_of(t, layout.rows_from(t.flow, row, -rows)))
 	last := min(block.last, line_of(t, layout.rows_from(t.flow, row, rows)))
 	spans := make([dynamic]editor.Span, context.temp_allocator)

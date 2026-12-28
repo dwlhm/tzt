@@ -2,8 +2,8 @@ package editor
 
 // How a document looks where that is not how its text reads: parts of it shown
 // as something else, and lines with something around them. The text stays as it
-// is for every edit, search and copy, and the line with the cursor is shown
-// without swaps, so that nobody edits what they cannot see.
+// is for every edit, search and copy, and the line that is typed in is shown
+// without swaps. Going over a line does not change how it looks.
 
 import "core:slice"
 import "core:strings"
@@ -202,7 +202,7 @@ _fire_looks :: proc(e: ^Editor, node: ^Split_Node) {
 _decor_for :: proc(e: ^Editor, d: ^Document, view: ^View) -> (decor: ^layout.Decor, raw: int) {
 	if d.decor.version != d.version || !e.options.wrap || !e.options.decor do return nil, 0
 	if len(d.decor.styles) == 0 && len(d.decor.runs) == 0 do return nil, 0
-	if d != e.current || view != &d.view do return &d.decor.lines, -1
+	if d != e.current || view != &d.view || e.mode != INSERT do return &d.decor.lines, -1
 	raw = rope.line_of(d.text, min(view.cursor, rope.length(d.text)))
 	if d.growing && raw >= layout.last_line(d.text) do raw = -1
 	return &d.decor.lines, raw

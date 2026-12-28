@@ -112,7 +112,7 @@ output_folds_and_opens :: proc(t: ^testing.T) {
 	has_not(&s, screen(&s), "three")
 	testkit.send(&s, "/Read a\rza")
 	got := screen(&s)
-	has(&s, got, "\n  * read: Read a ✓\n    /w/1:1\n  ✓ Read a\n    one\n    two\n    three\n")
+	has(&s, got, "\n  📖 Read a ✓\n    /w/1:1\n  ✓ Read a\n    one\n    two\n    three\n")
 	testkit.send(&s, "za")
 	has_not(&s, screen(&s), "three")
 	// A search opens what it finds, and an open one stays so.

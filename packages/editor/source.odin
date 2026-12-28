@@ -40,6 +40,9 @@ Source :: struct {
 	// The lines that a fold at line hides, for a text whose blocks only the
 	// source knows. nil: they are found in the text.
 	block:       proc(state: rawptr, text: ^rope.Node, line: int) -> (range: Line_Range, ok: bool),
+	// Where typing starts when it is asked for at cursor, for a text that has a
+	// place of its own for it. nil: at cursor.
+	entry:       proc(state: rawptr, text: ^rope.Node, cursor: int) -> int,
 }
 
 Load_Status :: enum {

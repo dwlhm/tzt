@@ -35,15 +35,22 @@ decor_is_drawn_and_the_text_stays :: proc(t: ^testing.T) {
 	defer testkit.stop(&k)
 	testing.expect_value(t, testkit.row(&k, 0), "━ Title━━━━━━━━━ 3 s")
 	testing.expect_value(t, testkit.row(&k, 1), "> some bold words")
-	testing.expect_value(t, testkit.row(&k, 2), "last") // the cursor is there
+	testing.expect_value(t, testkit.row(&k, 2), "END") // the cursor is there
 	testing.expect_value(t, k.e.display.next[0].style, BLUE)
 	testing.expect_value(t, k.e.display.next[20].style, RED)
 	testing.expect_value(t, testkit.text(&k), TEXT)
 
 	testkit.press(&k, "k")
+	testing.expect_value(t, testkit.row(&k, 1), "> some bold words")
+	testkit.press(&k, "v")
+	testing.expect_value(t, testkit.row(&k, 1), "> some bold words")
+	testkit.press(&k, "\x1bi") // only what is typed in shows its text
+	testing.expect_value(t, testkit.row(&k, 0), "━ Title━━━━━━━━━ 3 s")
 	testing.expect_value(t, testkit.row(&k, 1), "> some **bold**")
 	testing.expect_value(t, testkit.row(&k, 2), "| words")
 	testing.expect_value(t, testkit.row(&k, 3), "END")
+	testkit.press(&k, "\x1b")
+	testing.expect_value(t, testkit.row(&k, 1), "> some bold words")
 
 	// What is copied is the text.
 	testkit.press(&k, "yyGp")
@@ -92,14 +99,22 @@ figures_stand_in_for_their_lines :: proc(t: ^testing.T) {
 	testing.expect_value(t, k.e.display.next[30 + 4].style.bg, k.e.theme.selection.bg)
 	testkit.press(&k, "\x1bgg")
 
-	// A click, or the cursor, opens it; when it leaves, the figure is back.
-	editor.draw(&k.e)
+	// It stays while the cursor goes through it, three rows for each line, and
+	// opens to be typed in.
+	for row in ([]int{1, 4, 7}) {
+		testkit.press(&k, "j")
+		editor.draw(&k.e)
+		testing.expect_value(t, k.e.display.cursor.row, row)
+		expect(t, &k, "  1 top", "  2 one!", "", "    three", "", "", "    six", "  4 end")
+	}
 	testing.expect(t, editor.click_at(&k.e, 5, 9))
-	testing.expect_value(t, d.view.cursor, 4)
+	editor.draw(&k.e)
+	testing.expect_value(t, k.e.display.cursor.row, 5)
+	testkit.press(&k, "i")
 	expect(t, &k, "  1 top", "  2 [fig", "  3 ure]", "  4 end")
-	testkit.press(&k, "jj")
+	testkit.press(&k, "\x1b")
 	expect(t, &k, "  1 top", "  2 one!")
-	testing.expect_value(t, d.view.cursor, strings.index(testkit.text(&k), "end"))
+	testkit.press(&k, "G")
 
 	// In another pane it stays, and in a low one its rows scroll.
 	testkit.press(&k, ":sp\rk")
@@ -110,6 +125,38 @@ figures_stand_in_for_their_lines :: proc(t: ^testing.T) {
 	testkit.press(&k, ":only\rG")
 	editor.set_size(&k.e, 5, 30)
 	expect(t, &k, "    six", "  4 end")
+}
+
+// Scrolling passes a figure that is taller than the pane, both ways, whatever
+// its text is: some of its rows have no character of their own.
+@(test)
+scrolling_passes_a_tall_figure :: proc(t: ^testing.T) {
+	for source in ([]string{"![a picture](with/a/long/name.png)", "漢字漢字漢字漢字漢字漢字", "```x\na -> b -> c -> d -> e\n\n```"}) {
+		for step in ([]int{1, 3, 5}) {
+			k: testkit.Kit
+			testkit.start(&k, 12, 40)
+			defer testkit.stop(&k)
+			testkit.put(&k, strings.concatenate({"top\n", source, "\nend\n"}, context.temp_allocator))
+			d := k.e.current
+			lines := strings.count(source, "\n")
+			testing.expect(t, editor.set_decor(d, d.version, nil, nil, {{first = 1, last = 1 + lines, rows = 25, runs = {{0, "first", RED}, {24, "last", RED}}}}))
+			testkit.press(&k, "gg")
+			for direction in ([]int{1, -1}) {
+				seen: [2]bool
+				for _ in 0 ..< 30 {
+					for row in 0 ..< 10 {
+						seen[0] |= strings.contains(testkit.row(&k, row), "first")
+						seen[1] |= strings.contains(testkit.row(&k, row), "last")
+					}
+					editor.scroll(&k.e, direction * step)
+					editor.draw(&k.e)
+				}
+				testing.expectf(t, seen == {true, true}, "%q by %d: %v", source, direction * step, seen)
+				at := strings.index(testkit.text(&k), "end") if direction > 0 else 0
+				testing.expectf(t, d.view.cursor >= at if direction > 0 else d.view.cursor < 4, "%q by %d: stuck at %d", source, direction * step, d.view.cursor)
+			}
+		}
+	}
 }
 
 @(test)

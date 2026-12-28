@@ -56,16 +56,21 @@ scroll :: proc(e: ^Editor, rows: int) {
 	d := e.current
 	f := flow(e, d)
 	d.view.top = layout.rows_from(f, layout.row_start(f, d.view.top), rows)
-	row := layout.row_start(f, d.view.cursor)
+	row := layout.cursor_row(f, d.view.cursor)
 	column := layout.row_column(f, row, d.view.cursor)
-	move(d, layout.at_row_column(f, layout.rows_from(f, row, rows), column))
+	target := layout.rows_from(f, row, rows)
+	at := layout.at_row_column(f, target, column)
+	// Not every row of a figure has a character. Going on to the next one keeps
+	// the cursor from being stuck in a tall one.
+	if rows > 0 do for at < rope.length(d.text) && layout.cursor_row(f, at) < target do at = glyph.next(d.text, at)
+	move(d, at)
 }
 
 // place scrolls so the cursor's row is the given row of the view.
 place :: proc(e: ^Editor, row: int) {
 	d := e.current
 	f := flow(e, d)
-	d.view.top = layout.rows_from(f, layout.row_start(f, d.view.cursor), -row)
+	d.view.top = layout.rows_from(f, layout.cursor_row(f, d.view.cursor), -row)
 }
 
 @(private)
@@ -152,7 +157,7 @@ _reveal :: proc(f: layout.Flow, view: ^View, height: int) {
 	} else {
 		view.left_col = 0
 	}
-	row := layout.row_start(f, cursor)
+	row := layout.cursor_row(f, cursor)
 	view.top = layout.row_start(f, min(view.top, rope.length(f.text)))
 	at := view.top
 	// A visual row never spans more than one layout segment plus line margin.
@@ -187,6 +192,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	if d != nil do _fire_view(e, d, view^)
 	cursor_pos := min(view.cursor, rope.length(f.text))
 	cursor_line := rope.line_of(f.text, cursor_pos)
+	cursor_start := layout.cursor_row(f, cursor_pos)
 	r := glyph.Reader{text = f.text}
 
 	active_layers: [MAX_SPAN_LAYERS]^Span_Layer
@@ -213,7 +219,8 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		screen_row := rect.row + row_idx
 		figure := layout.figure_of(f, line)
 		if figure != nil do line, line_text_start = figure.first, figure.start
-		if is_active && line == cursor_line {
+		at_cursor := is_active && cursor_line >= line && cursor_line <= (figure.last if figure != nil else line)
+		if at_cursor {
 			if !cursor_line_seen do e.cursor_rows[0] = screen_row
 			cursor_line_seen = true
 			e.cursor_rows[1] = screen_row
@@ -221,7 +228,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		if label > 0 && start == line_text_start {
 			buf: [32]u8
 			text := e.gutter.label(e, line, line - layout.lines_between(f, cursor_line, line), buf[:])
-			_draw_line(e, screen_row, rect.col + signs, text, e.theme.gutter_current if is_active && line == cursor_line else e.theme.gutter, text_col)
+			_draw_line(e, screen_row, rect.col + signs, text, e.theme.gutter_current if at_cursor else e.theme.gutter, text_col)
 		}
 		if signs > 0 && start == line_text_start {
 			if sign, ok := sign_at(d, line); ok {
@@ -237,7 +244,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		} else {
 			column = _draw_row(e, f, &r, d, view, screen_row, text_col, max_col, start, end, left_col, active_layers[:active_count])
 		}
-		if is_active && view.cursor >= start && (view.cursor < end || last && view.cursor <= end) {
+		if is_active && start == cursor_start {
 			at := layout.column(f, view.cursor) if f.no_wrap else layout.row_column(f, start, view.cursor)
 			e.display.cursor.row = screen_row
 			e.display.cursor.column = min(text_col + max(at - left_col, 0), max_col - 1)

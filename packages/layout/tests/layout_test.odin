@@ -188,7 +188,17 @@ rows_agree_with_figures :: proc(t: ^testing.T) {
 			found := 0
 			for start in starts do if start >= figure.start && start <= figure.end do found += 1
 			testing.expect_value(t, found, figure.rows)
-			testing.expect_value(t, layout.at_row_column(f, figure.start + figure.rows - 1, 5), figure.start)
+			before := figure.start
+			for offset in figure.start ..= figure.end {
+				row := layout.cursor_row(f, offset)
+				if !testing.expect(t, row >= before && row < figure.start + figure.rows, "the cursor goes back, or out of the figure") do return
+				before = row
+			}
+			for row in figure.start ..< figure.start + figure.rows {
+				at := layout.at_row_column(f, row, 5)
+				testing.expect(t, at >= figure.start && at <= figure.end)
+				testing.expect(t, layout.cursor_row(f, at) <= row, "it is below the row that was asked for")
+			}
 		}
 		for start, i in starts {
 			testing.expect_value(t, layout.row_start(f, start), start)

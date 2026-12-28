@@ -103,6 +103,7 @@ files_go_through_the_editor :: proc(t: ^testing.T) {
 	s: Stage
 	begin(t, &s, "agent-files", `
 def turn(text):
+    text = text.split("\n")[-1] # the file it was opened from is named above
     if text == "read":
         read("a.txt"); read("b.txt", line=2, limit=1); read("none"); read("../agent-files-out/secret"); read("way/secret"); read("bin")
         ask("fs/read_text_file", path="a.txt")

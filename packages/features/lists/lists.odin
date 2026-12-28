@@ -167,7 +167,7 @@ _go_back :: proc(l: ^Lists) {
 @(private)
 _look_around :: proc(e: ^editor.Editor, d: ^editor.Document) {
 	f := editor.flow(e, d)
-	d.view.top = layout.rows_from(f, layout.row_start(f, d.view.cursor), -editor.text_rows(e) / 2)
+	d.view.top = layout.rows_from(f, layout.cursor_row(f, d.view.cursor), -editor.text_rows(e) / 2)
 }
 
 // _find returns the filter of a document, nil if it has none. It is valid

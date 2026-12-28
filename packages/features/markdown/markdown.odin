@@ -1,7 +1,7 @@
 package markdown
 
 // Markdown files are shown with a form: headings, lists, tables and boxes
-// around code. The file stays as it is, and so does the line with the cursor.
+// around code. The file stays as it is, and so does the line that is typed in.
 
 import "core:path/filepath"
 import "core:strings"

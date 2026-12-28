@@ -220,7 +220,11 @@ _cmd_config :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 
 @(private)
 _cmd_agent :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
-	if t := _want_talk((^Agent)(data), strings.trim_space(arguments)); t != nil do _show_talk(t)
+	from := e.current // a new conversation is in view at once
+	t := _want_talk((^Agent)(data), strings.trim_space(arguments))
+	if t == nil do return
+	_show_talk(t)
+	if strings.has_prefix(from.path, "/") && !os.is_dir(from.path) do _mention(t, from)
 }
 
 @(private)
@@ -293,7 +297,7 @@ _new_talk :: proc(a: ^Agent, recipe: Recipe) -> ^Talk {
 	)
 	d := editor.new_scratch(a.e, t.path, {save = _save_prompt, forget = _forget_area, parent = proc(state: rawptr, _: string) -> string {
 		return (^Area)(state).cwd
-	}, follow = _follow_line, block = _block}, t.area, transmute([]u8)head)
+	}, follow = _follow_line, block = _block, entry = _entry}, t.area, transmute([]u8)head)
 	t.area.cwd = strings.clone(real)
 	t.document = d.id
 	d.bare, d.measure = true, MEASURE

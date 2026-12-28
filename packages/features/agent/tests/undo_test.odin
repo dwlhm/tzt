@@ -232,6 +232,7 @@ def turn(text): say("ready\n"); until("go"); put("other", "x"); return "end_turn
 
 	testkit.send(&s, ":grep alpha\r")
 	till_true(&s, proc(s: ^Stage, _: string) -> bool {return strings.contains(words(s.e.current), "found.txt:1: ")}, "the list")
+	till_says(&s, "matches in") // the list cannot be saved before that
 	change_in(&s, s.e.current.path, "found.txt:1: alpha", "found.txt:1: beta")
 	change_in(&s, s.dir, "moved.txt", "named.txt")
 	status := fmt.tprintf("git://status%s", s.dir)

@@ -22,7 +22,8 @@ and ends when you close the conversation or quit tzt.
 
 | Key / Command | What it does |
 | --- | --- |
-| `Ctrl-g g`, `:agent [name]` | Open the conversation. A name is needed when the config has several agents |
+| `Ctrl-g g`, `:agent [name]` | Open the conversation, and name the file you come from in the prompt. A name is needed when the config has several agents |
+| `i` (in the conversation) | Above the prompt: go to the end of the prompt and type there. In the prompt it is as anywhere; `a`, `o` and `c` still edit the history |
 | `:w` (in the conversation) | Send the prompt |
 | `Ctrl-g s`, `:agent-send` | Put the selected lines, or the line at the cursor, in the prompt. In a list or a diff without a selection: all of it. Use the key for a selection: `:` ends it |
 | `:agent-send all` | Put the whole text of the buffer in the prompt |
@@ -38,8 +39,9 @@ and ends when you close the conversation or quit tzt.
 
 Answers and prompts are shown as Markdown: headings, lists, tables, links, and
 code in a box with colours. Only the screen changes. The text of the buffer
-stays what the agent wrote, and that is what you search, copy and save. The line
-with the cursor shows its text as it is, marks included.
+stays what the agent wrote, and that is what you search, copy and save. Going
+over a line does not change how it looks. The line you type in (Insert mode)
+shows its text as it is, marks included.
 
 - A line over the whole width starts each turn, blue for you and purple for the
   agent. When the turn is over it says how long it took and how many files changed.
@@ -48,12 +50,12 @@ with the cursor shows its text as it is, marks included.
 - Output of a tool that failed stays open, with a red line beside it.
 - What stands above each part comes from tzt. An agent that writes
   `=== you ===` only gets that text on the screen.
-- A link shows its text, not its address. The address is on the line when the
-  cursor is there. A text that looks like an address itself hides nothing.
+- A link shows its text, not its address. `a` on the line shows the address, and
+  `Esc` hides it. A text that looks like an address itself hides nothing.
 - `:set emoji off` shows signs in place of emoji.
 - Code in ` ```mermaid ` is drawn: flowcharts, sequence diagrams, and
   `xychart-beta` with bars and lines. What tzt cannot draw truthfully stays
-  code, and the box around it says why. With the cursor on it you see its source.
+  code, and the box around it says why. `a` on it shows its source.
 - Pictures that the agent sends, or names on a line of their own as
   `![label](path.png)`, are shown (PNG and JPEG). In kitty and Ghostty you see the
   picture itself, elsewhere coloured blocks. Nothing is downloaded: for a picture
@@ -68,13 +70,20 @@ either. It writes its text into the prompt, with the path and the lines, where
 you can read and change it before `:w`. Used while the agent answers, it waits
 for the next prompt.
 
+`:agent` from a file puts one line at the top of the prompt, so that you can say
+"this file": `Open in the editor: src/main.odin:12`. The number is the line of
+your cursor. Only the name is sent; the agent reads the file itself. Coming from
+another file or line changes that line. Delete it and that file is not named
+again in this prompt.
+
 The agent works with the files on the disk. If other files have unsaved changes,
 `:w` names them and asks first (`:w!` does not ask). Files that the agent reads
 through tzt come with your unsaved changes; the conversation says so.
 
 While the agent answers there is no prompt. What you type meanwhile stays in the
-text and is not sent. New text is added at the end; your cursor only goes along
-if it is on the last line and you are not typing there.
+text and is not sent. Sending puts your cursor at the end, and it goes along with
+the answer to the next `=== you ===`. If you move it up to read, or type, it
+stays where you are; `G` goes back to the end.
 
 ## Questions
 

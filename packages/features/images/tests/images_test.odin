@@ -107,9 +107,11 @@ a_picture_stands_in_the_text :: proc(t: ^testing.T) {
 	testing.expect_value(t, reads, 1)
 
 	testkit.send(&p.k, "jj")
+	testing.expect(t, !strings.contains(shown(&p), "red.png"), "going there opens it")
+	testkit.send(&p.k, "i")
 	got = shown(&p)
-	testing.expectf(t, strings.contains(got, "![a red one](red.png)"), "the line with the cursor is the text: %s", got)
-	testkit.send(&p.k, "G")
+	testing.expectf(t, strings.contains(got, "![a red one](red.png)"), "the line that is typed in is the text: %s", got)
+	testkit.send(&p.k, "\x1bG")
 	settle(&p)
 	testing.expect(t, !strings.contains(shown(&p), "red.png"))
 	testing.expect_value(t, testkit.text(&p.k), text)

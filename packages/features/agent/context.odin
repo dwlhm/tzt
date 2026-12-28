@@ -6,6 +6,7 @@ package agent
 
 import "core:fmt"
 import "core:strings"
+import "core:sync"
 import "tzt:editor"
 import "tzt:layout"
 import "tzt:rope"
@@ -71,6 +72,69 @@ _cmd_send :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 	editor.insert(e, size, size, fmt.tprintf("%s%s\n", head, text))
 	if what == "diagnostics" do editor.say(e, "%d diagnostics are in the prompt; :w sends it", count)
 	else do editor.say(e, "%d lines are in the prompt; :w sends it", last - first + 1)
+}
+
+// HERE stands before the place the person came from.
+@(private)
+HERE :: "Open in the editor: "
+
+// _mention names the file from, and the line of its cursor, at the top of the
+// prompt, so that "this file" says something. There is one such line in a
+// prompt: it follows the person, and once it was deleted that file is not named
+// again. During a turn it waits for the next prompt.
+@(private)
+_mention :: proc(t: ^Talk, from: ^editor.Document) {
+	d := _document(t)
+	if d == nil || d.saving do return // that prompt is on its way
+	label := from.path
+	if within, ok := _within(t.cwd, label); ok do label = within
+	line := min(rope.line_of(from.text, from.view.cursor), layout.last_line(from.text)) + 1
+	here := fmt.aprintf("%s%s:%d", HERE, label, line)
+	area := t.area
+	before := area.here
+	defer delete(before)
+	sync.lock(&area.mutex)
+	area.here = here
+	start := _prompt_start(area, d.text)
+	sync.unlock(&area.mutex)
+	if start < 0 do return
+
+	prompt := string(rope.read(d.text, start, make([]u8, rope.length(d.text) - start, context.temp_allocator)))
+	blank := strings.trim_space(prompt) == ""
+	at, end, text := start, start, fmt.tprintf("%s\n\n", here)
+	if before != "" {
+		if old := _line_in(prompt, before); old >= 0 {
+			at, end, text = start + old, start + old + len(before), here
+		} else if _file_of(before) == _file_of(here) {
+			return
+		}
+	}
+	node := rope.from_bytes(&t.a.e.pool, transmute([]u8)text)
+	defer rope.release(&t.a.e.pool, node)
+	unchanged := !editor.modified(d)
+	editor.change_document(t.a.e, d, {{at, end, node}})
+	if unchanged do d.saved = d.state // nobody would miss it
+	if blank do editor.move(d, rope.length(d.text))
+}
+
+// _line_in returns where line stands in text as a line of its own, or -1.
+@(private)
+_line_in :: proc(text, line: string) -> int {
+	for from := 0; from < len(text); {
+		at := strings.index(text[from:], line)
+		if at < 0 do return -1
+		at += from
+		end := at + len(line)
+		if (at == 0 || text[at - 1] == '\n') && (end == len(text) || text[end] == '\n') do return at
+		from = end
+	}
+	return -1
+}
+
+// _file_of returns a line of _mention without the number.
+@(private)
+_file_of :: proc(here: string) -> string {
+	return here[:strings.last_index_byte(here, ':')]
 }
 
 @(private)

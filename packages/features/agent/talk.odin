@@ -54,6 +54,7 @@ Area :: struct {
 	above:     ^rope.Node, // the text then, of which all before at is history
 	prompt:    string, // what was saved
 	message:   string, // that as the inside of a JSON string
+	here:      string, // the line of _mention, for this prompt or the next; "": none
 }
 
 @(private)
@@ -64,6 +65,7 @@ _forget_area :: proc(state: rawptr) {
 	delete(area.cwd)
 	delete(area.prompt)
 	delete(area.message)
+	delete(area.here)
 	_free_page(&area.page)
 	free(area)
 }
@@ -78,6 +80,27 @@ _prompt_start :: proc(area: ^Area, text: ^rope.Node) -> int {
 	whole := string(rope.read(text, 0, make([]u8, rope.length(text), context.temp_allocator)))
 	at := strings.last_index(whole, line)
 	return at + len(line) if at >= 0 else -1
+}
+
+// _entry leads to the end of the prompt, from the history and when nothing was
+// typed yet. Else, and while there is no prompt, typing starts at the cursor.
+@(private)
+_entry :: proc(state: rawptr, text: ^rope.Node, cursor: int) -> int {
+	area := (^Area)(state)
+	sync.guard(&area.mutex)
+	start := _prompt_start(area, text)
+	if start < 0 do return cursor
+	_, typed := _typed(area, text, start)
+	return cursor if cursor >= start && typed else rope.length(text)
+}
+
+// _typed returns the prompt that starts at start, and whether the person wrote
+// any of it.
+@(private)
+_typed :: proc(area: ^Area, text: ^rope.Node, start: int) -> (prompt: string, typed: bool) {
+	size := rope.length(text) - start
+	prompt = strings.trim_space(string(rope.read(text, start, make([]u8, size, context.temp_allocator))))
+	return prompt, prompt != "" && prompt != area.here
 }
 
 @(private)
@@ -111,9 +134,8 @@ _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 		s.message = strings.clone("The line \"" + MARKER + "\" is gone. Write it above what is to be sent")
 		return .Failed
 	}
-	size := rope.length(s.text) - start
-	prompt := strings.trim_space(string(rope.read(s.text, start, make([]u8, size, context.temp_allocator))))
-	if prompt == "" {
+	prompt, typed := _typed(area, s.text, start)
+	if !typed {
 		s.message = strings.clone("There is nothing to send below \"" + MARKER + "\"")
 		return .Failed
 	}
@@ -236,6 +258,7 @@ _show_prompt :: proc(t: ^Talk, text: string) {
 	clear(&t.next)
 	if strings.builder_len(b) > 0 do editor.mark_modified(d)
 	strings.write_string(&b, "\n")
+	if here := t.area.here; here != "" do _append(t, fmt.tprintf("%s\n\n", here))
 	sync.lock(&t.area.mutex)
 	t.area.e = t.a.e
 	if t.area.above != nil do rope.release(&t.a.e.pool, t.area.above)
@@ -268,6 +291,8 @@ _begin_turn :: proc(t: ^Talk) {
 	area.above = nil
 	turn.prompt, turn.message = area.prompt, area.message
 	area.prompt, area.message = "", ""
+	delete(area.here)
+	area.here = ""
 	sync.unlock(&area.mutex)
 	for other in a.talks do if theirs := _turn(other); theirs != nil {
 		theirs.company, turn.company = true, true
@@ -281,6 +306,8 @@ _begin_turn :: proc(t: ^Talk) {
 	t.voice, t.garbled = .None, 0
 	delete(t.plan)
 	t.plan = ""
+	// Who sends wants to see the answer, wherever in the prompt the cursor was.
+	if !(a.e.current == d && a.e.mode == editor.INSERT) do editor.move(d, rope.length(d.text))
 	_put_mark(t, fmt.tprintf("=== %s ===", t.name), .They, .Said)
 	turn.began, turn.head = time.tick_now(), len(area.page.parts) - 1
 	if strings.builder_len(t.late) > 0 {

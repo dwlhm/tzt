@@ -76,11 +76,122 @@ nothing_is_sent_by_accident :: proc(t: ^testing.T) {
 	testkit.wait_until(&s, proc(k: ^testkit.Kit) -> bool {return k.e.consent.active})
 	testkit.send(&s, "y")
 	over(&s)
-	has(&s, logged(&s), `"text": "ask"`)
+	has(&s, logged(&s), `"text": "Open in the editor: a.txt:1\n\n\nask"`)
 
 	testkit.send(&s, "ggdG:w\r")
 	till_says(&s, "is gone")
 	testing.expect_value(t, strings.count(logged(&s), "session/prompt"), 1)
+}
+
+@(test)
+sending_takes_the_cursor_along :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-sent", `
+def turn(text):
+    say("one\n"); until("go"); say("two\n")
+    return "end_turn"
+`)
+	defer end(&s)
+	at_end :: proc(d: ^editor.Document) -> bool {
+		return rope.line_of(d.text, d.view.cursor) >= rope.line_count(d.text) - 2
+	}
+	testkit.send(&s, ":agent\rGofirst\rsecond\r\x1bkk:w\r") // not at the end
+	till(&s, "one\n")
+	d := talk(&s)
+	testing.expect(t, at_end(d))
+	tell(&s, "go")
+	over(&s)
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\n\n"))
+	testing.expect(t, at_end(d), "the cursor is not at the new prompt")
+}
+
+@(test)
+i_goes_to_the_prompt :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-entry", `
+def turn(text):
+    say("one\n"); until("go")
+    return "end_turn"
+`)
+	defer end(&s)
+	say(&s, "first")
+	till(&s, "one\n")
+	d := talk(&s)
+	testkit.send(&s, "ggi")
+	testing.expect_value(t, d.view.cursor, 0) // there is no prompt now
+	testkit.send(&s, "\x1b")
+	tell(&s, "go")
+	over(&s)
+	testkit.send(&s, "ggisecond")
+	testing.expect_value(t, s.e.mode, editor.INSERT)
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nsecond\n"), words(d))
+	testkit.send(&s, "\x1b0ithe \x1b") // in the prompt it is as anywhere
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nthe second\n"), words(d))
+	// The history can still be edited, and without a marker there is no prompt.
+	testkit.send(&s, "gg0aX\x1b")
+	testing.expect(t, strings.has_prefix(words(d), "dX"), words(d))
+	testkit.send(&s, "ggdGithere\x1b")
+	testing.expect_value(t, words(d), "there")
+}
+
+@(test)
+the_file_the_person_came_from_is_named :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-here", `
+def turn(text):
+    if "wait" in text: say("on it\n"); until("go")
+    return "end_turn"
+`)
+	defer end(&s)
+	testkit.write(t, s.dir, "a.odin", "one\ntwo\nthree\n")
+	testkit.write(t, s.dir, "b.odin", "one\n")
+	testkit.open(&s, "a.odin")
+	a := s.e.current
+	testkit.send(&s, "j:agent demo\r")
+	d := talk(&s)
+	testing.expect_value(t, s.e.current, d)
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nOpen in the editor: a.odin:2\n\n\n"), words(d))
+	testing.expect(t, !editor.modified(d), "nobody would miss it")
+	testkit.send(&s, ":w\r") // it says nothing by itself
+	till_says(&s, "nothing to send")
+
+	// There is one, and it follows. What was typed stays.
+	editor.show(&s.e, a)
+	testkit.send(&s, "G:agent\r")
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nOpen in the editor: a.odin:3\n\n\n"), words(d))
+	testkit.send(&s, "iwait\x1b")
+	testkit.open(&s, "b.odin")
+	b := s.e.current
+	testkit.send(&s, ":agent\r")
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nOpen in the editor: b.odin:1\n\nwait\n"), words(d))
+	testing.expect(t, editor.modified(d))
+	testkit.send(&s, ":agent\r") // from the conversation itself nothing changes
+	testkit.send(&s, ":w\r")
+	till(&s, "on it")
+	has(&s, logged(&s), `Open in the editor: b.odin:1\n\nwait`)
+
+	// During a turn it is for the next prompt.
+	editor.show(&s.e, a)
+	testkit.send(&s, "gg:agent\r")
+	has_not(&s, words(d), "a.odin:1")
+	tell(&s, "go")
+	over(&s)
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nOpen in the editor: a.odin:1\n\n\n"), words(d))
+	testing.expect(t, !editor.modified(d))
+
+	// Deleted, it stays away for that file, in this prompt.
+	testkit.send(&s, "?Open in\rddihello\x1b")
+	editor.show(&s.e, a)
+	testkit.send(&s, "G:agent\r")
+	has_not(&s, words(d), "a.odin:")
+	editor.show(&s.e, b)
+	testkit.send(&s, ":agent\r")
+	has(&s, words(d), "\nOpen in the editor: b.odin:1\n\n")
+	testkit.send(&s, ":w\r")
+	over(&s)
+	testkit.send(&s, fmt.tprintf(":e %s\r", s.dir)) // a directory is not a file
+	testkit.send(&s, ":agent\r")
+	testing.expect(t, strings.has_suffix(words(d), "=== you ===\n\n"), words(d))
 }
 
 @(test)
