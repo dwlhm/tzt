@@ -36,6 +36,7 @@ Asked :: enum {
 	Session,
 	Prompt,
 	Login,
+	Set,
 }
 
 // Login is a way to log in that the agent offers.
@@ -121,6 +122,7 @@ _lose :: proc(t: ^Talk, why: string) {
 		_put_note(t, .Trouble, "\n[%s is gone: %s]", t.name, _clone_visible(why, context.temp_allocator))
 		_end_turn(t)
 	}
+	_tell(t)
 	editor.fail(t.a.e, "%s is gone: %s", t.name, first)
 }
 
@@ -140,6 +142,7 @@ _forget_session :: proc(t: ^Talk) {
 	clear(&t.logins)
 	for tool in t.tools do _free_tool(tool)
 	clear(&t.tools)
+	_forget_settings(t)
 }
 
 @(private)
@@ -238,7 +241,7 @@ _received :: proc(p: ^process.Process, data: rawptr, message: rawptr) {
 		delete_key(&t.awaited, rpc.integer(id))
 		result, _ := object["result"].(json.Object)
 		problem, failed := object["error"].(json.Object)
-		_answered(t, asked, result, problem, failed)
+		_answered(t, asked, rpc.integer(id), result, problem, failed)
 	}
 }
 
@@ -266,7 +269,7 @@ _requested :: proc(t: ^Talk, id, method: string, params: json.Object, details: ^
 }
 
 @(private)
-_answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: bool) {
+_answered :: proc(t: ^Talk, asked: Asked, number: int, result, problem: json.Object, failed: bool) {
 	e := t.a.e
 	text, _ := problem["message"].(json.String)
 	why := _clone_visible(rpc.one_line(text) if text != "" else "it gave no reason", context.temp_allocator)
@@ -302,13 +305,14 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 		}
 		t.state = .Connected
 		_expect_nothing(t)
-		_advance(t)
+		_open_session(t)
 	case .Session:
 		_expect_nothing(t)
 		session, _ := result["sessionId"].(json.String)
 		if session == "" {
 			t.state = .Connected
-			if needs_login do _tell_login(t, why)
+			if _turn(t) == nil do _tell(t) // the next prompt says it
+			else if needs_login do _tell_login(t, why)
 			else do _put_note(t, .Trouble, "[no session: %s]", why if failed else "it gave no name for one")
 			_end_turn(t)
 			editor.fail(e, "%s needs a login" if needs_login else "%s did not start a session", t.name)
@@ -318,6 +322,8 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 		t.state = .Ready
 		t.sessions += 1
 		if t.sessions > 1 do _put_note(t, .Note, "[this is a new session: %s does not know what is said above]", t.name)
+		_learn_settings(t, result)
+		_choose_again(t)
 		_advance(t)
 	case .Prompt:
 		turn := _turn(t)
@@ -338,8 +344,14 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 		}
 		_end_turn(t)
 	case .Login:
-		if failed do editor.fail(e, "%s could not log in: %s", t.name, rpc.one_line(why))
-		else do editor.say(e, "%s has logged in; :w sends the prompt", t.name)
+		if failed {
+			editor.fail(e, "%s could not log in: %s", t.name, rpc.one_line(why))
+			return
+		}
+		editor.say(e, "%s has logged in; :w sends the prompt", t.name)
+		if t.state == .Connected do _open_session(t)
+	case .Set:
+		_was_set(t, number, result, why, failed)
 	}
 }
 
@@ -389,8 +401,14 @@ _update :: proc(t: ^Talk, params: json.Object, details: ^Details) {
 		_tell_plan(t, update)
 	case "current_mode_update":
 		mode, _ := update["currentModeId"].(json.String)
+		_now_is(t, MODE, mode)
+		if _turn(t) == nil do return // the status line says it
 		_speak(t, .Work)
 		_put_note(t, .Note, "[mode: %s]", _clone_visible(rpc.one_line(mode), context.temp_allocator))
+	case "config_option_update":
+		_learn_settings(t, update)
+	case "available_commands_update":
+		_learn_orders(t, update)
 	}
 }
 

@@ -77,6 +77,7 @@ Document :: struct {
 	followed:     bool, // something was opened from it since its text was made
 	notice:       string, // shown in the status line until it is replaced; see set_notice
 	place:        string, // what the document is part of, for the status line; see set_place
+	traits:       [2]string, // how it is set up, for the status line; see set_traits
 	decor:        Decor, // see set_decor
 	measure:      int, // the most columns a row takes, for text that is read; 0: as many as there are
 	bare:         bool, // no gutter label: its lines are nobody's business
@@ -344,6 +345,13 @@ set_place :: proc(d: ^Document, text: string) {
 	_replace(&d.place, text)
 }
 
+// set_traits says how d is set up, such as who answers in it. What wants
+// attention stands behind the rest. "" takes either back.
+set_traits :: proc(d: ^Document, text, attention: string) {
+	_replace(&d.traits[0], text)
+	_replace(&d.traits[1], attention)
+}
+
 @(private)
 _replace :: proc(old: ^string, text: string) {
 	if old^ == text do return
@@ -586,6 +594,7 @@ _free_document :: proc(d: ^Document) {
 	delete(d.path)
 	delete(d.notice)
 	delete(d.place)
+	for text in d.traits do delete(text)
 	_free_decor(&d.decor)
 	free(d)
 }

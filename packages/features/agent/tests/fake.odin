@@ -51,6 +51,9 @@ def until_cancel():
 def put(path, text, mode="w"):
     with open(f"{work}/{path}", mode) as f: f.write(text)
 def turn(text): return "end_turn"
+offer = {}
+def opened(): pass
+def other(method, params): return {}
 exec(open(f"{here}/script.py").read())
 while True:
     m = recv()
@@ -60,7 +63,11 @@ while True:
     elif method == "authenticate": login = None; send({"id": m["id"], "result": {}})
     elif method == "session/new":
         if login: send({"id": m["id"], "error": {"code": -32000, "message": login}})
-        else: send({"id": m["id"], "result": {"sessionId": "s1"}})
+        else: send({"id": m["id"], "result": {"sessionId": "s1", **offer}}); opened()
+    elif method and method.startswith("session/") and "id" in m and method != "session/prompt":
+        result = other(method, m["params"])
+        if isinstance(result, Exception): send({"id": m["id"], "error": {"code": -32602, "message": str(result)}})
+        else: send({"id": m["id"], "result": result})
     elif method == "session/prompt":
         reason = turn(m["params"]["prompt"][0]["text"])
         if isinstance(reason, Exception): send({"id": m["id"], "error": {"code": -32603, "message": str(reason)}})
@@ -160,6 +167,15 @@ over :: proc(s: ^Stage, loc := #caller_location) -> bool {
 	return till_true(s, proc(s: ^Stage, _: string) -> bool {
 		return talk(s) != nil && !talk(s).saving && talk(s).notice == "" && strings.contains(words(talk(s)), "=== demo ===")
 	}, "the next prompt", loc)
+}
+
+// till_ready waits until every agent has a session.
+@(private)
+till_ready :: proc(s: ^Stage, loc := #caller_location) -> bool {
+	return till_true(s, proc(s: ^Stage, _: string) -> bool {
+		for t in s.features.agent.talks do if t.state != .Ready do return false
+		return len(s.features.agent.talks) > 0
+	}, "a session", loc)
 }
 
 // say sends text to the agent as a person does.

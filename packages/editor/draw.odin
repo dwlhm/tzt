@@ -397,6 +397,10 @@ _draw_row :: proc(
 	return
 }
 
+// POPUP_COLUMNS is the most that a popup at the cursor takes.
+@(private)
+POPUP_COLUMNS :: 72
+
 @(private)
 _draw_popup :: proc(e: ^Editor, hint_row: int) {
 	p := &e.popup
@@ -429,7 +433,7 @@ _draw_popup :: proc(e: ^Editor, hint_row: int) {
 		for i in top_item ..< top_item + visible {
 			max_len = max(max_len, len(p.items[i]) + 2)
 		}
-		width = min(max_len, min(48, s.columns))
+		width = min(max_len, POPUP_COLUMNS, s.columns)
 		start_row = above - visible if upwards else below
 		start_col = clamp(s.cursor.column, 0, max(s.columns - width, 0))
 	}

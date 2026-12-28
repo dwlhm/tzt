@@ -15,6 +15,7 @@ import "tzt:rope"
 Choice :: struct {
 	text: string, // what the word before the cursor becomes; owned
 	body: string, // the snippet that takes its place once it is accepted, or ""; owned
+	note: string, // shown beside it; owned
 }
 
 @(private)
@@ -113,6 +114,10 @@ _cmd_complete_auto :: proc(_: ^editor.Editor, data: rawptr, _: string, _: bool) 
 	if c.e.options.auto_complete != .Auto do return
 	d := c.e.current
 	if d == nil do return
+	if _complete_from_source(c, d) {
+		editor.cancel_timer(c.e, AUTO_COMPLETE_TIMER)
+		return
+	}
 	cursor := d.view.cursor
 	word_start := _word_start_before(d, cursor)
 	prefix_len := cursor - word_start
@@ -195,7 +200,7 @@ _complete_step :: proc(c: ^Client, delta: int) {
 			return
 		}
 	}
-	_request_completion(c, d, auto = false)
+	if !_complete_from_source(c, d) do _request_completion(c, d, auto = false)
 }
 
 // _completion_changed drops the choices when d changed in another way than by
@@ -232,7 +237,7 @@ _handle_completion :: proc(s: ^Server, asked: Pending, result: json.Value) {
 		if choice.text == "" || key in seen do continue
 		if asked.auto && prefix_len > 0 && !_goes_on_from(choice, prefix) do continue
 		seen[key] = {}
-		append(&c.completion.items, Choice{strings.clone(choice.text), strings.clone(choice.body)})
+		append(&c.completion.items, Choice{text = strings.clone(choice.text), body = strings.clone(choice.body)})
 		offered += 1
 	}
 	if offered == 0 {
@@ -264,7 +269,7 @@ _read_choice :: proc(s: ^Server, d: ^editor.Document, item: json.Object, word_st
 	if _json_int(item["insertTextFormat"]) != SNIPPET || strings.index_any(text, "$\\}") < 0 do return {text = text}
 	name, _ := item["filterText"].(json.String)
 	if name == "" do name = strings.trim_space(label)
-	return {name, text}
+	return {text = name, body = text}
 }
 
 // _goes_on_from tells whether choice is something else than prefix, which was
@@ -278,6 +283,21 @@ _goes_on_from :: proc(choice: Choice, prefix: string) -> bool {
 _free_choice :: proc(choice: Choice) {
 	delete(choice.text)
 	delete(choice.body)
+	delete(choice.note)
+}
+
+// _complete_from_source offers what the source of d knows better than anybody
+// else. They are few and at hand, so they are looked up again for every key.
+@(private)
+_complete_from_source :: proc(c: ^Client, d: ^editor.Document) -> bool {
+	if d.source.offers == nil do return false
+	start, offers := d.source.offers(d.source_state, d.text, d.view.cursor)
+	if len(offers) == 0 do return false
+	_clear_completion(c)
+	for offer in offers do append(&c.completion.items, Choice{text = strings.clone(offer.text), note = strings.clone(offer.note)})
+	_show_preview_completion(c, d, start, d.view.cursor)
+	c.e.popup.navigated = true // nothing else was meant, so Enter takes it
+	return true
 }
 
 // _offer_snippets begins the choices with the person's own snippets.
@@ -285,16 +305,23 @@ _free_choice :: proc(choice: Choice) {
 _offer_snippets :: proc(c: ^Client, d: ^editor.Document, prefix: string) {
 	if prefix == "" do return
 	for s in _snippets_of(c, d) do if strings.has_prefix(s.prefix, prefix) {
-		append(&c.completion.items, Choice{strings.clone(s.prefix), strings.clone(s.body)})
+		append(&c.completion.items, Choice{text = strings.clone(s.prefix), body = strings.clone(s.body)})
 	}
 }
 
 @(private)
 _show_choices :: proc(c: ^Client) {
 	x := &c.completion
+	NOTE_COLUMN_MAX :: 24
 	names := make([]string, len(x.items), context.temp_allocator)
+	column := 0 // where the notes start
+	for item in x.items do if item.note != "" do column = max(column, min(len(item.text), NOTE_COLUMN_MAX))
 	for item, i in x.items {
-		names[i] = item.text if item.body == "" else strings.concatenate({item.text, SNIPPET_MARK}, context.temp_allocator)
+		switch {
+		case item.note != "": names[i] = fmt.tprintf("%-*s  %s", column, item.text, item.note)
+		case item.body != "": names[i] = strings.concatenate({item.text, SNIPPET_MARK}, context.temp_allocator)
+		case: names[i] = item.text
+		}
 	}
 	editor.popup_show(c.e, .Cursor, names, x.index, 8, preview = x.preview, navigated = !x.preview)
 }

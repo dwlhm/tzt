@@ -27,9 +27,11 @@ def turn(text):
 	testkit.write(t, s.dir, "x.txt", "one\ntwo\nthree\n")
 	testkit.send(&s, ":agent\r")
 	testing.expect_value(t, s.e.current.path, "agent://demo")
-	testing.expect_value(t, logged(&s), "<none>") // looking starts nothing
 	testkit.send(&s, ":w\r")
 	till_says(&s, "nothing to send")
+	till_ready(&s)
+	has(&s, logged(&s), "session/new") // it is there, and was told nothing
+	has_not(&s, logged(&s), "session/prompt")
 	say(&s, "first question")
 	over(&s)
 	text := words(talk(&s))
@@ -160,7 +162,8 @@ def turn(text):
 	testkit.send(&s, "G:agent\r")
 	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nOpen in the editor: a.odin:3\n\n\n"), words(d))
 	testkit.send(&s, "iwait\x1b")
-	testkit.open(&s, "b.odin")
+	editor.open(&s.e, "b.odin")
+	till_shown(&s, fmt.tprintf("%s/b.odin", s.dir))
 	b := s.e.current
 	testkit.send(&s, ":agent\r")
 	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nOpen in the editor: b.odin:1\n\nwait\n"), words(d))
@@ -190,7 +193,9 @@ def turn(text):
 	testkit.send(&s, ":w\r")
 	over(&s)
 	testkit.send(&s, fmt.tprintf(":e %s\r", s.dir)) // a directory is not a file
+	till_true(&s, proc(s: ^Stage, _: string) -> bool {return s.e.current != talk(s)}, "the directory")
 	testkit.send(&s, ":agent\r")
+	testing.expect(t, s.e.current == d)
 	testing.expect(t, strings.has_suffix(words(d), "=== you ===\n\n"), words(d))
 }
 
@@ -503,25 +508,26 @@ def turn(text): say("on it\n"); until("go"); return "end_turn"
 	testkit.open(&s, "a.md")
 	d := s.e.current
 	editor.set_notes(d, "diagnostics", d.version, {{line = 1, text = "wrong"}, {line = 3, text = "late"}})
-	testkit.press(&s, "Vjj\x07s") // Ctrl-g s
+	testkit.send(&s, "Vjj\x07s") // Ctrl-g s
 	testing.expect_value(t, s.e.current.path, "agent://demo")
 	testing.expect_value(t, s.e.mode, editor.NORMAL)
 	has(&s, words(talk(&s)), "=== you ===\n\na.md:1-3\n````\none\n```\nthree\n````\na.md:2: wrong\n\n")
-	testing.expect_value(t, logged(&s), "<none>")
+	till_ready(&s)
+	has_not(&s, logged(&s), "session/prompt")
 
 	editor.show(&s.e, d)
-	testkit.press(&s, ":agent-send diagnostics\r")
+	testkit.send(&s, ":agent-send diagnostics\r")
 	has(&s, words(talk(&s)), "a.md:2: wrong\na.md:4: late\n")
 	editor.show(&s.e, d)
-	testkit.press(&s, "ggix\x1b")
-	testkit.press(&s, ":agent-send\r")
+	testkit.send(&s, "ggix\x1b")
+	testkit.send(&s, ":agent-send\r")
 	has(&s, words(talk(&s)), "a.md:1 (with unsaved changes)\n```\nxone\n```\n")
 	editor.show(&s.e, d)
-	testkit.press(&s, "u\x16j\x07s") // V-BLOCK
+	testkit.send(&s, "u\x16j\x07s") // V-BLOCK
 	testing.expect(t, s.e.message.error)
 
 	// During a turn it waits for the next prompt.
-	testkit.press(&s, "\x1b")
+	testkit.send(&s, "\x1b")
 	testkit.send(&s, ":agent\r:w\r")
 	till(&s, "on it")
 	editor.show(&s.e, d)

@@ -31,6 +31,8 @@ status :: proc(e: ^editor.Editor, s: ^editor.Status) {
 	editor.status_add(s, .Left, theme.status_strong, "%s ", " [+]" if editor.modified(d) else "")
 	if d.saving do editor.status_add(s, .Left, theme.status, " [saving]")
 	if d.notice != "" do editor.status_add(s, .Left, theme.status_notice, " [%s]", d.notice)
+	if d.traits[0] != "" do editor.status_add(s, .Left, theme.status, " %s", d.traits[0])
+	if d.traits[1] != "" do editor.status_add(s, .Left, theme.status_notice, " %s", d.traits[1])
 	if note := editor.hidden_note(d.view); note != "" do editor.status_add(s, .Left, theme.status, " %s", note)
 
 	if d.place != "" do editor.status_add(s, .Right, theme.status_place, "%s ", d.place)

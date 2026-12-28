@@ -297,16 +297,18 @@ the_largest_diagram_is_drawn_fast :: proc(t: ^testing.T) {
 }
 
 @(test)
-the_cursor_opens_a_diagram :: proc(t: ^testing.T) {
+typing_opens_a_diagram :: proc(t: ^testing.T) {
 	s: Stage
 	SOURCE :: "a\n\n```mermaid\ngraph TD\nA --> B\n```"
 	show(&s, SOURCE)
 	defer stop(&s)
 	testing.expect(t, strings.contains(shown(&s), "│ A │"))
 	testkit.press(&s, "/graph\r")
+	testing.expect(t, strings.contains(shown(&s), "│ A │")) // the cursor alone does not
+	testkit.press(&s, "a")
 	testing.expect(t, strings.has_prefix(shown(&s), "a\n\n╭─ mermaid ─"))
 	testing.expect(t, strings.contains(shown(&s), "│ A --> B"))
-	testkit.press(&s, "G")
+	testkit.press(&s, "\x1b")
 	testing.expect(t, strings.contains(shown(&s), "│ A │"))
 	testing.expect_value(t, testkit.text(&s), SOURCE + "\n\nend")
 	editor.set_size(&s.e, 40, 12) // the next look at it comes with the next frame

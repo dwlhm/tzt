@@ -91,6 +91,10 @@ Talk :: struct {
 	taking:    ^Snapshot_Job,
 	kind:      Part_Kind, // what is added next is this
 	fresh:     bool, // and a part of its own, even after one of its kind
+	settings:   [dynamic]Setting, // of the session
+	first_mode: string, // that the session started in
+	chosen:     [dynamic]Chosen, // by the person, the latest last
+	asked_for:  map[int]Chosen, // by the number of the request; see _set
 }
 
 // Link is what a process knows of its conversation, which may go first.
@@ -147,6 +151,7 @@ add :: proc(e: ^editor.Editor) -> ^Agent {
 		{"agent-cancel", _cmd_cancel, "<C-g>c", "stop the answer of the agent"},
 		{"agent-question", _cmd_question, "<C-g>p", "show what the agent asks permission for"},
 		{"agent-answer", _cmd_answer, "", "answer a question that is shown: agent-answer <question> <option>"},
+		{"agent-set", _cmd_set, "<C-g>m", "choose the model, the mode and what else the agent offers: agent-set [setting] [value]"},
 		{"agent-login", _cmd_login, "", "let the agent log in: agent-login [method]"},
 		{"agent-review", _cmd_review, "<C-g>r", "show what a turn of the agent changed: agent-review [turn]"},
 		{"agent-undo", _cmd_undo, "<C-g>u", "take back all that a turn of the agent changed: agent-undo [turn]"},
@@ -224,6 +229,7 @@ _cmd_agent :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) 
 	t := _want_talk((^Agent)(data), strings.trim_space(arguments))
 	if t == nil do return
 	_show_talk(t)
+	_wake(t)
 	if strings.has_prefix(from.path, "/") && !os.is_dir(from.path) do _mention(t, from)
 }
 
@@ -237,6 +243,15 @@ _show_talk :: proc(t: ^Talk) {
 	if d := _document(t); d != nil do editor.show(t.a.e, d)
 }
 
+// _wake starts the agent before there is a prompt, so that it can say what it
+// offers. When that fails the next prompt tries again.
+@(private)
+_wake :: proc(t: ^Talk) {
+	if t.state != .Off || _turn(t) != nil do return
+	_start(t)
+	_tell(t)
+}
+
 // _talk_here returns the conversation that is in view, or used last. nil: none
 // is open.
 @(private)
@@ -244,6 +259,9 @@ _talk_here :: proc(a: ^Agent) -> ^Talk {
 	for t in a.talks do if t.document == a.e.current.id do return t
 	if state := _review_of(a.e.current); state != nil {
 		for t in a.talks do if t.document == state.talk do return t
+	}
+	if menu := _menu_of(a.e.current); menu != nil {
+		for t in a.talks do if t.document == menu.talk do return t
 	}
 	for t in a.talks do if t.name == a.last do return t
 	return a.talks[0] if len(a.talks) > 0 else nil
@@ -297,7 +315,7 @@ _new_talk :: proc(a: ^Agent, recipe: Recipe) -> ^Talk {
 	)
 	d := editor.new_scratch(a.e, t.path, {save = _save_prompt, forget = _forget_area, parent = proc(state: rawptr, _: string) -> string {
 		return (^Area)(state).cwd
-	}, follow = _follow_line, block = _block, entry = _entry}, t.area, transmute([]u8)head)
+	}, follow = _follow_line, block = _block, entry = _entry, offers = _find_offers}, t.area, transmute([]u8)head)
 	t.area.cwd = strings.clone(real)
 	t.document = d.id
 	d.bare, d.measure = true, MEASURE
@@ -339,6 +357,10 @@ _drop_talk :: proc(t: ^Talk) {
 	_drop_files(t)
 	if t.filing != nil do t.filing.talk = nil // it frees itself
 	_forget_session(t)
+	delete(t.settings)
+	for chosen in t.chosen do _free_chosen(chosen)
+	delete(t.chosen)
+	delete(t.asked_for)
 	for turn in t.turns do _free_turn(turn)
 	delete(t.turns)
 	delete(t.tools)

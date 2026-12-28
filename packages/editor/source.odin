@@ -43,6 +43,14 @@ Source :: struct {
 	// Where typing starts when it is asked for at cursor, for a text that has a
 	// place of its own for it. nil: at cursor.
 	entry:       proc(state: rawptr, text: ^rope.Node, cursor: int) -> int,
+	// What the text from start to cursor can become, in temporary memory. nil,
+	// or no offers: it is completed as any text.
+	offers:      proc(state: rawptr, text: ^rope.Node, cursor: int) -> (start: int, offers: []Offer),
+}
+
+Offer :: struct {
+	text: string,
+	note: string, // shown beside it
 }
 
 Load_Status :: enum {

@@ -15,8 +15,9 @@ split at blanks; there is no shell).
 agent agy agy acp
 ```
 
-The program starts with your first prompt, in the directory tzt was started in,
-and ends when you close the conversation or quit tzt.
+The program starts when you open the conversation, in the directory tzt was
+started in, and ends when you close the conversation (`:bd`) or quit tzt. It is
+told nothing before your first `:w`. Going to another file does not stop it.
 
 ## Keys and commands
 
@@ -25,6 +26,8 @@ and ends when you close the conversation or quit tzt.
 | `Ctrl-g g`, `:agent [name]` | Open the conversation, and name the file you come from in the prompt. A name is needed when the config has several agents |
 | `i` (in the conversation) | Above the prompt: go to the end of the prompt and type there. In the prompt it is as anywhere; `a`, `o` and `c` still edit the history |
 | `:w` (in the conversation) | Send the prompt |
+| `/` (first in the prompt) | Choose one of the agent's own commands and skills |
+| `Ctrl-g m`, `:agent-set` | Choose the model, how long it thinks, and the mode |
 | `Ctrl-g s`, `:agent-send` | Put the selected lines, or the line at the cursor, in the prompt. In a list or a diff without a selection: all of it. Use the key for a selection: `:` ends it |
 | `:agent-send all` | Put the whole text of the buffer in the prompt |
 | `:agent-send diagnostics` | Put all diagnostics of the file in the prompt |
@@ -61,6 +64,23 @@ shows its text as it is, marks included.
   picture itself, elsewhere coloured blocks. Nothing is downloaded: for a picture
   on the internet you see its label and `not downloaded`, because an address can
   tell its owner what is in your files. Sent pictures are kept in memory only.
+
+## Model, mode and commands
+
+What there is to choose comes from the agent, and differs between agents. The
+status line shows what is chosen, such as `Gemini Neon · High · Default`. A mode
+other than the one the session started in has the colour of a warning, because
+some modes let the agent do more without asking you.
+
+`Ctrl-g m` opens a list; `Enter` on a line chooses it and `Esc` leaves. With
+words it goes without the list: `:agent-set mode plan`, `:agent-set model` and a
+name. A choice for the model can change what else there is to choose. When the
+agent has to be started anew, tzt chooses the same again.
+
+`/` at the start of a prompt shows the commands of the agent. Go on typing to
+find one, `Ctrl-n` and `Ctrl-p` move, `Enter` or `Tab` takes it. In such a prompt
+the line `Open in the editor: …` goes below the command, and is left out when
+there is nothing after the command.
 
 ## What is sent
 

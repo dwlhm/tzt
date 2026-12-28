@@ -49,6 +49,7 @@ Area :: struct {
 	e:         ^editor.Editor, // set together with above
 	name, cwd: string,
 	page:      Page, // only for the owner's thread
+	orders:    [dynamic]Order, // the commands of the agent; as page
 	mutex:     sync.Mutex, // for all below
 	at:        int, // the prompt starts here; -1: there is none now
 	above:     ^rope.Node, // the text then, of which all before at is history
@@ -66,6 +67,8 @@ _forget_area :: proc(state: rawptr) {
 	delete(area.prompt)
 	delete(area.message)
 	delete(area.here)
+	_free_orders(&area.orders)
+	delete(area.orders)
 	_free_page(&area.page)
 	free(area)
 }
@@ -139,6 +142,7 @@ _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 		s.message = strings.clone("There is nothing to send below \"" + MARKER + "\"")
 		return .Failed
 	}
+	prompt = _in_order(prompt, area.here)
 	if len(prompt) > rpc.MAX_MESSAGE_BYTES / 2 {
 		s.message = fmt.aprintf("The prompt is too long: %d bytes", len(prompt))
 		return .Failed
@@ -286,6 +290,9 @@ _begin_turn :: proc(t: ^Talk) {
 	turn.number = len(t.turns) + 1
 	area := t.area
 	sync.lock(&area.mutex)
+	start := _prompt_start(area, d.text)
+	written: string
+	if start >= 0 do written, _ = _typed(area, d.text, start)
 	area.at = -1
 	rope.release(&a.e.pool, area.above)
 	area.above = nil
@@ -294,6 +301,12 @@ _begin_turn :: proc(t: ^Talk) {
 	delete(area.here)
 	area.here = ""
 	sync.unlock(&area.mutex)
+	if start >= 0 && written != turn.prompt { // the conversation shows what was sent
+		node := rope.from_bytes(&a.e.pool, transmute([]u8)fmt.tprintf("%s\n", turn.prompt))
+		defer rope.release(&a.e.pool, node)
+		editor.change_document(a.e, d, {{start, rope.length(d.text), node}})
+		d.saved = d.state
+	}
 	for other in a.talks do if theirs := _turn(other); theirs != nil {
 		theirs.company, turn.company = true, true
 	}
@@ -357,6 +370,7 @@ _tell :: proc(t: ^Talk) {
 	case .Settling: notice = "looking at what changed"
 	case .Over:
 	}
+	else if t.state == .Starting || t.state == .Opening do notice = "starting"
 	for q in t.a.questions do if q.talk == t do notice = "asks permission, Ctrl-g p"
 	editor.set_notice(d, notice)
 	d.growing = _turn(t) != nil

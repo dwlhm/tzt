@@ -67,6 +67,7 @@ _cmd_send :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 	}
 	talk := _document(t)
 	editor.show(e, talk)
+	_wake(t)
 	size := rope.length(talk.text)
 	head := "\n" if size > 0 && rope.line_start(talk.text, rope.line_count(talk.text) - 1) != size else ""
 	editor.insert(e, size, size, fmt.tprintf("%s%s\n", head, text))
