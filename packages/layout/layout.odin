@@ -53,6 +53,10 @@ text_start :: proc(f: Flow, line: int) -> int {
 // that is wider than a row is cut. The blank itself may be one past the width.
 row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 	line := rope.line_of(f.text, start)
+	if figure := figure_of(f, line); figure != nil {
+		if start - figure.start < figure.rows - 1 do return start + 1, false
+		return figure.end, true
+	}
 	stop := rope.line_end(f.text, line)
 	if f.no_wrap do return stop, true
 	limit := min(_next_segment(f, text_start(f, line), start), stop)
@@ -84,6 +88,9 @@ row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 row_start :: proc(f: Flow, offset: int) -> int {
 	line := rope.line_of(f.text, offset)
 	shown := near_line(f, min(line, last_line(f.text)))
+	if figure := figure_of(f, shown); figure != nil {
+		return figure.start + clamp(offset - figure.start, 0, figure.rows - 1)
+	}
 	first := text_start(f, shown)
 	if f.no_wrap do return first
 	offset := offset if line == shown else rope.line_end(f.text, shown) if shown < line else first
@@ -102,15 +109,29 @@ row_below :: proc(f: Flow, start: int) -> (below: int, ok: bool) {
 		if !last do return end, true
 	}
 	line := rope.line_of(f.text, start)
+	if figure := figure_of(f, line); figure != nil do line = figure.last
 	below = lines_from(f, line, 1)
 	if below <= line do return start, false
-	return text_start(f, below), true
+	return _first_row(f, below), true
+}
+
+// _first_row returns the start of the first row of line, or of the figure that
+// is shown in its place.
+@(private)
+_first_row :: proc(f: Flow, line: int) -> int {
+	figure := figure_of(f, line)
+	return figure.start if figure != nil else text_start(f, line)
 }
 
 // row_above returns the start of the row before the one that starts at start.
 row_above :: proc(f: Flow, start: int) -> (above: int, ok: bool) {
 	line := rope.line_of(f.text, start)
-	if !f.no_wrap && start > text_start(f, line) do return row_start(f, glyph.prev(f.text, start)), true
+	if figure := figure_of(f, line); figure != nil {
+		if start > figure.start do return start - 1, true
+		line = figure.first
+	} else if !f.no_wrap && start > text_start(f, line) {
+		return row_start(f, glyph.prev(f.text, start)), true
+	}
 	above = lines_from(f, line, -1)
 	if above >= line do return start, false
 	return row_start(f, rope.line_end(f.text, above)), true
@@ -124,11 +145,24 @@ rows_from :: proc(f: Flow, start, rows: int) -> int {
 	for _ in 0 ..< rows do at = row_below(f, at) or_break
 	for left := -rows; left > 0; {
 		line := rope.line_of(f.text, at)
-		first := text_start(f, line)
+		if figure := figure_of(f, line); figure != nil {
+			if up := min(at - figure.start, left); up > 0 {
+				at -= up
+				left -= up
+				continue
+			}
+			line = figure.first
+		}
+		first := _first_row(f, line)
 		before := glyph.prev(f.text, at)
 		if at <= first {
 			above := lines_from(f, line, -1)
 			if above >= line do break
+			if figure := figure_of(f, above); figure != nil {
+				at = figure.start + figure.rows - 1
+				left -= 1
+				continue
+			}
 			before = rope.line_end(f.text, above)
 			first = text_start(f, above)
 		}
@@ -149,6 +183,7 @@ rows_from :: proc(f: Flow, start, rows: int) -> int {
 // row_column returns the column of offset inside the row that starts at start,
 // with what stands before the row.
 row_column :: proc(f: Flow, start, offset: int) -> int {
+	if figure_of(f, rope.line_of(f.text, start)) != nil do return 0
 	_, prefix := row_prefix(f, start)
 	_, column := _walk(f, start, offset, max(int))
 	return prefix + column
@@ -156,8 +191,10 @@ row_column :: proc(f: Flow, start, offset: int) -> int {
 
 // at_row_column returns the offset of what is at column in the row that starts
 // at start. Left of the text that is its start, and right of it the end of the
-// line, or the last character when the line goes on in the next row.
+// line, or the last character when the line goes on in the next row. All of a
+// figure is the start of its text.
 at_row_column :: proc(f: Flow, start, column: int) -> int {
+	if figure := figure_of(f, rope.line_of(f.text, start)); figure != nil do return figure.start
 	_, prefix := row_prefix(f, start)
 	end, last := row_end(f, start)
 	at, _ := _walk(f, start, end, max(column - prefix, 0))

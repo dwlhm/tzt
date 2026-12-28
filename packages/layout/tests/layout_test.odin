@@ -1,6 +1,7 @@
 package layout_tests
 
 import "core:math/rand"
+import "core:slice"
 import "core:testing"
 import "tzt:glyph"
 import "tzt:layout"
@@ -130,13 +131,78 @@ rows_agree_with_decor :: proc(t: ^testing.T) {
 			i, j := rand.int_max(len(TEXTS)), rand.int_max(len(TEXTS))
 			append(&frames, layout.Frame{line = line, first = TEXTS[i], first_cells = CELLS[i], rest = TEXTS[j], rest_cells = CELLS[j]})
 		}
-		decor := layout.Decor{swaps[:], frames[:]}
+		decor := layout.Decor{swaps = swaps[:], frames = frames[:]}
 		f := layout.Flow{text = text, width = 1 + rand.int_max(30), decor = &decor, raw = rand.int_max(4) - 1}
 		expect_rows_agree(t, f)
 		for offset in 0 ..= len(bytes) {
 			start := layout.row_start(f, offset)
 			if rope.line_of(text, start) == f.raw do continue
 			for swap in swaps do testing.expect(t, start <= swap.start || start >= swap.end, "a row starts inside of a swap")
+		}
+	}
+}
+
+// Figures at random places, some of them raw or partly hidden: walking down
+// gives every row once, and every other question agrees with that walk.
+@(test)
+rows_agree_with_figures :: proc(t: ^testing.T) {
+	pool: rope.Pool
+	rope.pool_init(&pool)
+	defer rope.pool_destroy(&pool)
+	for _ in 0 ..< 300 {
+		defer free_all(context.temp_allocator)
+		bytes := make([dynamic]u8, context.temp_allocator)
+		append(&bytes, "x")
+		for _ in 0 ..< rand.int_max(150) do append(&bytes, rand.choice(PIECES))
+		text := rope.from_bytes(&pool, bytes[:])
+		defer rope.release(&pool, text)
+
+		figures := make([dynamic]layout.Figure, context.temp_allocator)
+		hides := make([dynamic]layout.Range, context.temp_allocator)
+		count := layout.last_line(text) + 1
+		for line := 0; line < count; line += 1 {
+			last := min(line + rand.int_max(4), count - 1)
+			switch rand.int_max(4) {
+			case 0:
+				start, end := rope.line_start(text, line), rope.line_end(text, last)
+				append(&figures, layout.Figure{lines = {line, last}, start = start, end = end, rows = 1 + rand.int_max(end - start + 1)})
+				line = last
+			case 1:
+				if line > 0 && len(hides) == 0 do append(&hides, layout.Range{line, last})
+			}
+		}
+		h: layout.Hidden
+		defer layout.hidden_destroy(&h)
+		layout.hidden_set(&h, hides[:])
+		decor := layout.Decor{figures = figures[:]}
+		f := layout.Flow{text = text, width = 1 + rand.int_max(30), decor = &decor, raw = rand.int_max(6) - 1, hidden = &h}
+
+		starts := make([dynamic]int, context.temp_allocator)
+		append(&starts, layout.row_start(f, 0))
+		for {
+			below := layout.row_below(f, starts[len(starts) - 1]) or_break
+			if !testing.expect(t, below > starts[len(starts) - 1], "row_below does not move down") do return
+			append(&starts, below)
+		}
+		for figure in figures do if shown := layout.figure_of(f, figure.first); shown != nil {
+			found := 0
+			for start in starts do if start >= figure.start && start <= figure.end do found += 1
+			testing.expect_value(t, found, figure.rows)
+			testing.expect_value(t, layout.at_row_column(f, figure.start + figure.rows - 1, 5), figure.start)
+		}
+		for start, i in starts {
+			testing.expect_value(t, layout.row_start(f, start), start)
+			above, ok := layout.row_above(f, start)
+			testing.expect(t, ok == (i > 0) && above == starts[max(i - 1, 0)])
+			_, last := layout.row_end(f, start)
+			if i == len(starts) - 1 do testing.expect(t, last)
+			for rows in ([]int{-50, -7, -2, -1, 0, 1, 3, 50}) {
+				if !testing.expect_value(t, layout.rows_from(f, start, rows), starts[clamp(i + rows, 0, len(starts) - 1)]) do return
+			}
+		}
+		for offset in 0 ..= len(bytes) {
+			_, found := slice.binary_search(starts[:], layout.row_start(f, offset))
+			testing.expect(t, found, "an offset belongs to no row")
 		}
 	}
 }

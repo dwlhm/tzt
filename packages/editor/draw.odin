@@ -211,6 +211,8 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	cursor_line_seen := false
 	for row_idx in 0 ..< height {
 		screen_row := rect.row + row_idx
+		figure := layout.figure_of(f, line)
+		if figure != nil do line, line_text_start = figure.first, figure.start
 		if is_active && line == cursor_line {
 			if !cursor_line_seen do e.cursor_rows[0] = screen_row
 			cursor_line_seen = true
@@ -228,7 +230,13 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 			}
 		}
 		end, last := layout.row_end(f, start)
-		column := _draw_row(e, f, &r, d, view, screen_row, text_col, max_col, start, end, left_col, active_layers[:active_count])
+		column: int
+		if figure != nil {
+			column = _draw_figure(e, d, view, figure, start, screen_row, text_col, max_col) - text_col
+			if last do line = figure.last
+		} else {
+			column = _draw_row(e, f, &r, d, view, screen_row, text_col, max_col, start, end, left_col, active_layers[:active_count])
+		}
 		if is_active && view.cursor >= start && (view.cursor < end || last && view.cursor <= end) {
 			at := layout.column(f, view.cursor) if f.no_wrap else layout.row_column(f, start, view.cursor)
 			e.display.cursor.row = screen_row
@@ -245,7 +253,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 				screen.put(&e.display, screen_row, text_col + column, " ", 1, layer.spans[i].style)
 			}
 		}
-		if last && f.decor != nil do column = _draw_behind(e, d, f, line, screen_row, text_col, text_col + column, max_col) - text_col
+		if last && f.decor != nil && figure == nil do column = _draw_behind(e, d, f, line, screen_row, text_col, text_col + column, max_col) - text_col
 		if last && view.hidden != nil && view.hidden.counted {
 			column = max(_draw_hidden(e, f, line, screen_row, text_col, text_col + column, max_col) - text_col, column)
 		}

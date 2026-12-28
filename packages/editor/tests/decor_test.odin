@@ -72,6 +72,47 @@ decor_follows_the_width :: proc(t: ^testing.T) {
 }
 
 @(test)
+figures_stand_in_for_their_lines :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k, 12, 30)
+	defer testkit.stop(&k)
+	testkit.put(&k, "top\n[fig\nure]\nend\n")
+	d := k.e.current
+	testkit.press(&k, "gg")
+	runs := []editor.Decor_Run{{0, "one", RED}, {0, "!", BLUE}, {2, "three", RED}, {5, "six", BLUE}}
+	testing.expect(t, editor.set_decor(d, d.version, nil, nil, {{first = 1, last = 2, rows = 6, runs = runs}}))
+	expect :: proc(t: ^testing.T, k: ^testkit.Kit, want: ..string, loc := #caller_location) {
+		for row, i in want do testing.expect_value(t, testkit.row(k, i), row, loc = loc)
+	}
+	expect(t, &k, "  1 top", "  2 one!", "", "    three", "", "", "    six", "  4 end")
+	testing.expect_value(t, k.e.display.next[30 + 4].style, RED)
+	testing.expect_value(t, k.e.display.next[30 + 7].style, BLUE)
+	testkit.press(&k, "vG")
+	editor.draw(&k.e)
+	testing.expect_value(t, k.e.display.next[30 + 4].style.bg, k.e.theme.selection.bg)
+	testkit.press(&k, "\x1bgg")
+
+	// A click, or the cursor, opens it; when it leaves, the figure is back.
+	editor.draw(&k.e)
+	testing.expect(t, editor.click_at(&k.e, 5, 9))
+	testing.expect_value(t, d.view.cursor, 4)
+	expect(t, &k, "  1 top", "  2 [fig", "  3 ure]", "  4 end")
+	testkit.press(&k, "jj")
+	expect(t, &k, "  1 top", "  2 one!")
+	testing.expect_value(t, d.view.cursor, strings.index(testkit.text(&k), "end"))
+
+	// In another pane it stays, and in a low one its rows scroll.
+	testkit.press(&k, ":sp\rk")
+	editor.draw(&k.e)
+	shown := 0
+	for i in 0 ..< 10 do if strings.contains(testkit.row(&k, i), "six") do shown += 1
+	testing.expect_value(t, shown, 1)
+	testkit.press(&k, ":only\rG")
+	editor.set_size(&k.e, 5, 30)
+	expect(t, &k, "    six", "  4 end")
+}
+
+@(test)
 clicks_and_selections_see_through_decor :: proc(t: ^testing.T) {
 	k: testkit.Kit
 	d := begin(t, &k, 20)

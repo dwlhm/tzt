@@ -27,11 +27,40 @@ Frame :: struct {
 	tag:                                 int,
 }
 
+// Figure is shown in place of the lines first to last as a whole, on as many
+// rows as it needs. Row n starts at offset start + n, whatever is there, so that
+// every row has an offset of its own: rows may be at most end - start + 1.
+// While one of its lines is raw or hidden, its lines are shown instead.
+Figure :: struct {
+	using lines: Range,
+	start, end:  int, // of the bytes, without the last line break
+	rows:        int,
+	tag:         int, // for whoever made it
+}
+
 // Decor has its swaps in order and apart, and at most one frame for a line, in
-// order. A line longer than SEGMENT must have no swaps.
+// order. A line longer than SEGMENT must have no swaps. Figures are in order
+// and apart.
 Decor :: struct {
-	swaps:  []Swap,
-	frames: []Frame,
+	swaps:   []Swap,
+	frames:  []Frame,
+	figures: []Figure,
+}
+
+// figure_of returns the figure that is shown in place of line, nil when there
+// is none.
+figure_of :: proc(f: Flow, line: int) -> ^Figure {
+	if f.decor == nil || len(f.decor.figures) == 0 do return nil
+	i, _ := slice.binary_search_by(f.decor.figures, line, proc(figure: Figure, line: int) -> slice.Ordering {
+		return .Less if figure.last < line else .Greater
+	})
+	if i == len(f.decor.figures) do return nil
+	figure := &f.decor.figures[i]
+	if line < figure.first || f.raw >= figure.first && f.raw <= figure.last do return nil
+	if index, _ := hidden_find(f.hidden, figure.last); hidden_len(f.hidden) > 0 && index >= 0 {
+		if hidden_range(f.hidden, index).last >= figure.first do return nil
+	}
+	return figure
 }
 
 // frame_of returns the frame of line, nil when there is none.
