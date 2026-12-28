@@ -5,6 +5,7 @@ package host
 import "core:encoding/base64"
 import "core:strings"
 import "core:sys/posix"
+import "core:time"
 import "term:pty"
 import "tzt:editor"
 import "tzt:keys"
@@ -19,7 +20,7 @@ ESCAPE_MS :: 25
 @(private)
 ANSWER_MS :: 250
 
-// INITIAL_WAIT_MS is how long startup waits for an initial open job before
+// INITIAL_WAIT_MS is how long startup waits for what it opens before
 // drawing an empty frame first, avoiding a redundant double redraw on fast disk.
 @(private)
 INITIAL_WAIT_MS :: 2
@@ -57,11 +58,13 @@ run :: proc(e: ^editor.Editor) -> Exit {
 	_catch_signals()
 	_send(transmute([]u8)string(ENTER))
 	_measure(e)
-	if e.hold.active {
+	// A session takes several jobs, one after the other.
+	begin := time.tick_now()
+	for e.hold.active {
+		left := INITIAL_WAIT_MS - i32(time.duration_milliseconds(time.tick_since(begin)))
 		wake := posix.pollfd{fd = e.jobs.wake[0], events = {.IN}}
-		if posix.poll(&wake, 1, INITIAL_WAIT_MS) > 0 && .IN in wake.revents {
-			editor.collect(e)
-		}
+		if left <= 0 || posix.poll(&wake, 1, left) <= 0 do break
+		editor.collect(e)
 	}
 
 	decoder: keys.Decoder

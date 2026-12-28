@@ -4,6 +4,7 @@ package jobs
 // its own, so one stuck job never holds up another. What it posts while it
 // runs, and its end, come back on the owner's thread, in order.
 
+import "base:runtime"
 import "core:mem"
 import "core:sync"
 import "core:sys/posix"
@@ -11,6 +12,12 @@ import "core:thread"
 
 // POST_LIMIT is how many messages of one job may wait to be collected.
 POST_LIMIT :: 64
+
+// TEMP_BLOCK is how much memory for context.temp_allocator a job gets at a time.
+// Odin's 4 MB have to be cleared for each thread, which takes most of a
+// millisecond, longer than many jobs do.
+@(private)
+TEMP_BLOCK :: 64 * 1024
 
 Queue :: struct {
 	mutex:       sync.Mutex,
@@ -206,6 +213,7 @@ collect :: proc(q: ^Queue, wait := false) {
 _run :: proc(t: ^thread.Thread) {
 	job := (^Job)(t.data)
 	context.allocator = job.allocator
+	runtime.global_default_temp_allocator_data.arena.minimum_block_size = TEMP_BLOCK
 	job.work(job, job.data)
 
 	q := job.queue
