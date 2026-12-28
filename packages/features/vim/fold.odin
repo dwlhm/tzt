@@ -11,9 +11,8 @@ import "tzt:jobs"
 import "tzt:layout"
 import "tzt:rope"
 
-// FOLD names the lines hidden here.
 @(private)
-FOLD :: "fold"
+FOLD :: editor.FOLD
 
 // FOLD_WINDOW bounds how much of a fold that opens is searched for the folds
 // in it, in one key press.
@@ -128,7 +127,10 @@ _fold_close :: proc(e: ^editor.Editor, f: ^Folds, levels: int) {
 	for level in 0 ..< levels {
 		t := text_of(e)
 		line := line_of(&t, d.view.cursor)
-		range, ok := _block_around(&t, d.path, line, _fold_end(e, &t, line) > line)
+		range: editor.Line_Range
+		ok: bool
+		if d.source.block != nil do range, ok = d.source.block(d.source_state, d.text, line)
+		else do range, ok = _block_around(&t, d.path, line, _fold_end(e, &t, line) > line)
 		if !ok {
 			if level == 0 do editor.fail(e, "No block to fold here")
 			return

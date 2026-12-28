@@ -161,7 +161,7 @@ _file_done :: proc(data: rawptr) {
 		_refuse(t, f.id, f.code, f.problem)
 		if f.write {
 			_speak(t, .Work)
-			_put_line(t, "* refused to write %s: %s", shown, _clone_visible(f.problem, context.temp_allocator))
+			_put_line(t, REFUSED + "%s: %s", shown, _clone_visible(f.problem, context.temp_allocator))
 		}
 	case f.ask != "":
 		q := new(Question)

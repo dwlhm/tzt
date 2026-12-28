@@ -72,6 +72,59 @@ clear_hidden :: proc(e: ^Editor, d: ^Document, owner := "") {
 	_sweep_hidden(e, d)
 }
 
+// FOLD is the owner of folds. The person opens and closes them, but features
+// can close some, too.
+FOLD :: "fold"
+
+// fold_lines closes a fold over range in every view of d, besides the folds
+// that are there. A view that has its cursor on these lines keeps them, and so
+// does one where another owner hides lines or where range crosses a fold.
+fold_lines :: proc(e: ^Editor, d: ^Document, range: Line_Range) {
+	if range.first < 1 || range.last < range.first || range.last > layout.last_line(d.text) do return
+	_align(d)
+	views := _views(e, d)
+	for set in d.hidden_sets do set.used = false // from here on: it has the range
+	added: ^Hidden_Set
+	next: for view in views {
+		line := rope.line_of(d.text, min(view.cursor, rope.length(d.text)))
+		if line >= range.first && line <= range.last do continue
+		set := view.hidden
+		if set == nil {
+			if added == nil {
+				added = new(Hidden_Set)
+				added.owner, added.counted = strings.clone(FOLD), true
+				layout.hidden_set(&added.lines, {range})
+				added.used = true
+				append(&d.hidden_sets, added)
+			}
+			view.hidden = added
+			continue
+		}
+		if set.used || set.owner != FOLD do continue
+		for other in views do if other.hidden == set {
+			at := rope.line_of(d.text, min(other.cursor, rope.length(d.text)))
+			if at >= range.first && at <= range.last do continue next
+		}
+		count := layout.hidden_len(&set.lines)
+		ranges := make([dynamic]Line_Range, 0, count + 1, context.temp_allocator)
+		placed := false
+		for i in 0 ..< count {
+			old := layout.hidden_range(&set.lines, i)
+			if !placed && old.first > range.first {
+				append(&ranges, range)
+				placed = true
+			}
+			if old.first >= range.first && old.last <= range.last do continue // inside of it
+			if old.first <= range.last && old.last >= range.first do continue next
+			append(&ranges, old)
+		}
+		if !placed do append(&ranges, range)
+		layout.hidden_set(&set.lines, ranges[:])
+		set.used = true
+	}
+	if e.active_pane != nil && e.active_pane.pane.document == d do e.active_pane.pane.view = d.view
+}
+
 // hidden_owner returns who hid lines in view, "" when none are hidden. The
 // string is valid until the next change of what is hidden.
 hidden_owner :: proc(view: View) -> string {

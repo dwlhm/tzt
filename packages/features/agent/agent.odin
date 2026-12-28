@@ -19,6 +19,7 @@ import "core:time"
 import "tzt:disk"
 import "tzt:editor"
 import "tzt:jobs"
+import "tzt:markup"
 import "tzt:process"
 import "tzt:rope"
 
@@ -88,7 +89,8 @@ Talk :: struct {
 	filing:    ^File_Request, // the one at work
 	snapshot:  ^Snapshot, // lent to the job while one runs
 	taking:    ^Snapshot_Job,
-	marks:     [dynamic]editor.Span,
+	kind:      Part_Kind, // what is added next is this
+	fresh:     bool, // and a part of its own, even after one of its kind
 }
 
 // Link is what a process knows of its conversation, which may go first.
@@ -124,6 +126,8 @@ Turn :: struct {
 	company:      bool, // another agent was at work too
 	taken:        [dynamic]u64, // the parts that were taken back, see Part.key
 	undone:       bool,
+	began:        time.Tick,
+	head:         int, // the part with the line above the answer
 }
 
 add :: proc(e: ^editor.Editor) -> ^Agent {
@@ -151,7 +155,7 @@ add :: proc(e: ^editor.Editor) -> ^Agent {
 		if spec.keys == "" do continue
 		for mode in editor.COMMAND_MODES do editor.add_key(e, mode, spec.keys, spec.name, "", spec.help, jump = true)
 	}
-	editor.add_hook(e, {on_save = _on_save, on_write = _on_write, on_close = _on_close, on_change = _on_change, on_settle = _on_settle, data = a})
+	editor.add_hook(e, {on_save = _on_save, on_write = _on_write, on_close = _on_close, on_change = _on_change, on_look = _on_look, on_settle = _on_settle, data = a})
 	return a
 }
 
@@ -289,9 +293,12 @@ _new_talk :: proc(a: ^Agent, recipe: Recipe) -> ^Talk {
 	)
 	d := editor.new_scratch(a.e, t.path, {save = _save_prompt, forget = _forget_area, parent = proc(state: rawptr, _: string) -> string {
 		return (^Area)(state).cwd
-	}, follow = _follow_line}, t.area, transmute([]u8)head)
+	}, follow = _follow_line, block = _block}, t.area, transmute([]u8)head)
 	t.area.cwd = strings.clone(real)
 	t.document = d.id
+	d.bare, d.measure = true, MEASURE
+	_start_part(&t.area.page, d, .Intro)
+	t.area.page.parts[0].start = 0
 	t.at_start = true
 	append(&a.talks, t)
 	_show_prompt(t, "")
@@ -337,7 +344,6 @@ _drop_talk :: proc(t: ^Talk) {
 	delete(t.files)
 	delete(t.awaited)
 	delete(t.logins)
-	delete(t.marks)
 	delete(t.plan)
 	delete(t.log)
 	delete(t.cwd)
@@ -394,6 +400,8 @@ _on_save :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 			// It was saved as a file, and is one from now on. Its area is gone.
 			t.area, t.document = nil, 0
 			editor.set_notice(d, "")
+			markup.hide_whole(d)
+			d.bare, d.measure, d.growing, d.look = false, 0, false, {}
 			_drop_talk(t)
 			editor.say(e, "Saved the conversation as %s; the agent has ended", d.path)
 			return
@@ -421,7 +429,7 @@ _on_write :: proc(_: ^editor.Editor, data: rawptr, paths: []string) {
 _on_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
 	for t in a.talks do if t.document == d.id {
-		_color(t, d)
+		_show_page(t, d)
 		if turn := _turn(t); turn != nil && d.state != t.touched && e.current == d {
 			editor.say(e, "%s is still answering: what is typed now is not sent", t.name)
 		}

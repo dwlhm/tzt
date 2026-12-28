@@ -183,12 +183,32 @@ add :: proc(e: ^editor.Editor) -> ^Syntax {
 		on_view   = _on_view,
 		data      = s,
 	})
+	e.highlight = {run = _highlight, data = s}
 	return s
+}
+
+// LANGUAGE_NAMES are those that are not also what file names end with.
+@(private)
+LANGUAGE_NAMES := [?][2]string {
+	{"bash", ".sh"}, {"c++", ".cpp"}, {"golang", ".go"}, {"javascript", ".js"}, {"jsonc", ".json"},
+	{"python", ".py"}, {"python3", ".py"}, {"rust", ".rs"}, {"shell", ".sh"}, {"typescript", ".ts"},
+}
+
+@(private)
+_highlight :: proc(data: rawptr, language: string, text: []u8, out: ^[dynamic]editor.Span) {
+	s := (^Syntax)(data)
+	name := strings.to_lower(language, context.temp_allocator)
+	path := strings.concatenate({"code.", name}, context.temp_allocator)
+	for known in LANGUAGE_NAMES do if known[0] == name do path = known[1]
+	if spec, shell_hash, backtick_escape, ok := _spec_for_path(s, path); ok {
+		tokenize_spec(text, &spec, s.e.theme, out, nil, shell_hash, backtick_escape)
+	}
 }
 
 remove :: proc(s: ^Syntax) {
 	if s == nil do return
 	s.removed = true
+	s.e.highlight = {}
 	for _, &st in s.docs {
 		if st.current_job != nil do sync.atomic_store(&st.current_job.cancelled, true)
 	}

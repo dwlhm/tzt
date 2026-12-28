@@ -216,13 +216,14 @@ _cmd_set :: proc(e: ^editor.Editor, _: rawptr, args: string, _: bool) {
 		}
 		editor.say(
 			e,
-			"tab-width=%d expandtab=%s relative-number=%s wrap=%s auto-complete=%s auto-pair=%s",
+			"tab-width=%d expandtab=%s relative-number=%s wrap=%s auto-complete=%s auto-pair=%s emoji=%s",
 			o.tab_width,
 			"on" if o.expand_tab else "off",
 			"on" if o.relative_number else "off",
 			"on" if o.wrap else "off",
 			ac,
 			"on" if o.auto_pair else "off",
+			"on" if o.emoji else "off",
 		)
 		return
 	}
@@ -272,6 +273,8 @@ _apply_set_line :: proc(e: ^editor.Editor, rest: string) -> bool {
 		e.options.wrap = on
 	case "auto-pair":
 		e.options.auto_pair = on
+	case "emoji":
+		e.options.emoji = on
 	case "lsp-auto":
 		editor.run(e, "lsp-auto", val)
 	case "format-on-save":

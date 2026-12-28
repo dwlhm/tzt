@@ -41,6 +41,7 @@ draw :: proc(e: ^Editor) -> []u8 {
 		_draw_text(e, {text = e.consent.plan, width = s.columns}, &e.consent.view, rect, 0, true, nil)
 	} else {
 		_sync_active_to_pane(e)
+		_fire_looks(e, e.root_pane)
 		_draw_split_node(e, e.root_pane)
 		hint_row := _hint_row(e)
 		if hint_row != NO_ROW do _draw_hint(e, hint_row)
@@ -244,10 +245,10 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 				screen.put(&e.display, screen_row, text_col + column, " ", 1, layer.spans[i].style)
 			}
 		}
+		if last && f.decor != nil do column = _draw_behind(e, d, f, line, screen_row, text_col, text_col + column, max_col) - text_col
 		if last && view.hidden != nil && view.hidden.counted {
 			column = max(_draw_hidden(e, f, line, screen_row, text_col, text_col + column, max_col) - text_col, column)
 		}
-		if last && f.decor != nil do column = _draw_behind(e, d, f, line, screen_row, text_col, text_col + column, max_col) - text_col
 		if last && d != nil do _draw_notes(e, d, line, screen_row, text_col + column, max_col)
 		if !last {
 			start = end

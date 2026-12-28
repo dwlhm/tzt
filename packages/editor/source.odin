@@ -37,6 +37,9 @@ Source :: struct {
 	// Copies of state what the next load of the same document needs; it becomes
 	// Loaded.before. nil: nothing.
 	carry:       proc(state: rawptr) -> rawptr,
+	// The lines that a fold at line hides, for a text whose blocks only the
+	// source knows. nil: they are found in the text.
+	block:       proc(state: rawptr, text: ^rope.Node, line: int) -> (range: Line_Range, ok: bool),
 }
 
 Load_Status :: enum {

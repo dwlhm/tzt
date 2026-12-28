@@ -94,6 +94,7 @@ Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya sec
 | `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
 | `:set wrap on\|off` | Baris panjang dilipat per kata (`on`, default) atau di-scroll horizontal (`off`) |
 | `:set auto-pair on\|off` | Kurung dan tanda kutip ditutup otomatis saat mengetik (`on`, default). Lihat [Kurung Otomatis](code-editing.md#kurung-otomatis) |
+| `:set emoji on\|off` | Pakai emoji sebagai penanda di percakapan agent (`on`, default), atau tanda satu kolom (`off`) |
 
 ### Mengganti tombol (`map`)
 
@@ -123,6 +124,8 @@ color status_place 176 236
 | Nomor baris | `gutter`, `gutter_current` (baris kursor) |
 | Tanda git | `sign_add`, `sign_change`, `sign_delete` |
 | Kode | `keyword`, `string_lit`, `comment`, `number`, `type_name`, `function`, `diag_error`, `diag_warn` |
+| Markdown | `heading`, `strong`, `code`, `link`, `rule` (garis dan kotak) |
+| Percakapan agent | `mine` (kamu), `theirs` (agent), `faint` (pikiran dan output), `good`, `warn`, `bad` |
 | Lainnya | `selection`, `match`, `cursor`, `border`, `popup`, `popup_selected`, `error` |
 
 ---

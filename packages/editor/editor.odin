@@ -36,6 +36,7 @@ Editor :: struct {
 	keyboard:  Keyboard,
 	keymap:    Keymap,
 	gutter:   Gutter,
+	highlight: Highlight,
 	status:    proc(e: ^Editor, s: ^Status), // fills the status line with status_add
 	mode:      string,
 	shape:     screen.Cursor_Shape,
@@ -77,6 +78,16 @@ Document :: struct {
 	decor:        Decor, // see set_decor
 	measure:      int, // the most columns a row takes, for text that is read; 0: as many as there are
 	bare:         bool, // no gutter label: its lines are nobody's business
+	// Text is being added at the end. A cursor that waits on the last line does
+	// not ask to see that line without decor.
+	growing:      bool,
+	look:         Look, // at the last on_look
+}
+
+// Look is what decor may depend on besides the text and the theme.
+Look :: struct {
+	width: int, // of a row, in the narrowest pane that shows the document
+	emoji: bool,
 }
 
 Auto_Complete_Mode :: enum {
@@ -92,6 +103,7 @@ Options :: struct {
 	wrap:            bool,
 	auto_complete:   Auto_Complete_Mode,
 	auto_pair:       bool, // typing ( types ), too
+	emoji:           bool, // in decor; else signs of one column
 }
 
 View :: struct {
@@ -122,6 +134,9 @@ Hook :: struct {
 	// Before a pane draws d, with d.view as that pane shows it. It runs in
 	// every frame, so it must be fast; changes to d.view are dropped.
 	on_view:   proc(e: ^Editor, data: rawptr, d: ^Document),
+	// Before a frame that shows d for the first time or with another d.look,
+	// which is the new one already. This is the time to make its decor again.
+	on_look:   proc(e: ^Editor, data: rawptr, d: ^Document),
 	// After every key, timer and batch of finished jobs, last of all: anything
 	// may have changed, so it must find out fast that nothing did.
 	on_settle: proc(e: ^Editor, data: rawptr),
@@ -145,7 +160,7 @@ init :: proc(e: ^Editor) -> bool {
 	rope.pool_init(&e.pool)
 	jobs.init(&e.jobs) or_return
 	e.theme = default_theme()
-	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto, auto_pair = true}
+	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto, auto_pair = true, emoji = true}
 	e.shape = .Block
 	_init_panes(e, _new_document(e, "", {}, nil, nil))
 	return true

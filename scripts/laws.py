@@ -26,9 +26,10 @@ LAYERS = {
     "buffer": {"rope"},
     "diff": {"rope"},
     "editor": KERNEL,
+    "markup": {"editor", "layout"},
     "host": {"editor", "keys", "term:pty"},
     "features/all": {"editor", "features/*"},
-    "features/*": KERNEL - {"jobs", "screen"} | {"editor", "disk", "jobs", "pattern", "process", "watch", "diff", "rpc"},
+    "features/*": KERNEL - {"jobs", "screen"} | {"editor", "disk", "jobs", "pattern", "process", "watch", "diff", "rpc", "markup"},
     "testkit": {"editor", "keys", "rope", "features/all"},
     "src/tzt": {"editor", "host", "features/all"},
 }

@@ -34,6 +34,24 @@ and ends when you close the conversation or quit tzt.
 | `:agent-login [method]` | Let the agent log in, if it needs to and offers a way |
 | `Enter` | On a line with `path:line`: go there |
 
+## How it looks
+
+Answers and prompts are shown as Markdown: headings, lists, tables, links, and
+code in a box with colours. Only the screen changes. The text of the buffer
+stays what the agent wrote, and that is what you search, copy and save. The line
+with the cursor shows its text as it is, marks included.
+
+- A line over the whole width starts each turn, blue for you and purple for the
+  agent. When the turn is over it says how long it took and how many files changed.
+- Thoughts, and the output of tools that worked, are folded once something comes
+  after them. `za` opens and closes them; a search opens what it finds.
+- Output of a tool that failed stays open, with a red line beside it.
+- What stands above each part comes from tzt. An agent that writes
+  `=== you ===` only gets that text on the screen.
+- A link shows its text, not its address. The address is on the line when the
+  cursor is there. A text that looks like an address itself hides nothing.
+- `:set emoji off` shows signs in place of emoji.
+
 ## What is sent
 
 Only the text below the last line `=== you ===` is sent. What is above it is

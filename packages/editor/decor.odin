@@ -18,12 +18,28 @@ Decor_Swap :: struct {
 }
 
 // Decor_Frame puts first before the first row of line and rest before its
-// others. Behind the text fill, one column wide, goes on to the end of the row,
-// where tail stands.
+// others. Right behind the text stands behind. After that fill, one column
+// wide, goes on to the end of the row, where tail stands.
 Decor_Frame :: struct {
 	line:                    int,
 	first, rest, fill, tail: string,
-	style:                   screen.Style,
+	style:                   screen.Style, // of these four
+	behind:                  string,
+	behind_style:            screen.Style,
+}
+
+// Highlight colours the code in text, which is written in language: a name as
+// people call it, or what file names end with. Spans count from the start of
+// text. It runs while a frame is made, so text must be short. nil: no colours.
+Highlight :: struct {
+	run:  proc(data: rawptr, language: string, text: []u8, out: ^[dynamic]Span),
+	data: rawptr,
+}
+
+// cells_of returns how many columns text takes in decor.
+cells_of :: proc(text: string) -> int {
+	cells, _ := _measure_line(text, max(int))
+	return cells
 }
 
 Decor :: struct {
@@ -31,6 +47,13 @@ Decor :: struct {
 	version:     u64, // of the text it is for; for any other it is not shown
 	bytes:       []u8, // what all its strings are in
 	styles:      []screen.Style, // tag is the index
+	behind:      []Behind, // for each frame
+}
+
+@(private)
+Behind :: struct {
+	text:  string,
+	style: screen.Style,
 }
 
 // set_decor replaces the decor of d if version matches d.version. After the
@@ -42,11 +65,12 @@ set_decor :: proc(d: ^Document, version: u64, swaps: []Decor_Swap, frames: []Dec
 	_free_decor(&d.decor)
 	size := 0
 	for swap in swaps do size += len(swap.text)
-	for frame in frames do size += len(frame.first) + len(frame.rest) + len(frame.fill) + len(frame.tail)
+	for frame in frames do size += len(frame.first) + len(frame.rest) + len(frame.fill) + len(frame.tail) + len(frame.behind)
 	d.decor = {
 		version = version,
 		bytes   = make([]u8, size),
 		styles  = make([]screen.Style, len(swaps) + len(frames)),
+		behind  = make([]Behind, len(frames)),
 		lines   = {swaps = make([]layout.Swap, len(swaps)), frames = make([]layout.Frame, len(frames))},
 	}
 	b := strings.builder_from_bytes(d.decor.bytes)
@@ -54,8 +78,7 @@ set_decor :: proc(d: ^Document, version: u64, swaps: []Decor_Swap, frames: []Dec
 		from := strings.builder_len(b^)
 		strings.write_string(b, text)
 		kept = strings.to_string(b^)[from:]
-		cells, _ = _measure_line(kept, max(int))
-		return
+		return kept, cells_of(kept)
 	}
 	length := rope.length(d.text)
 	behind := 0
@@ -76,6 +99,8 @@ set_decor :: proc(d: ^Document, version: u64, swaps: []Decor_Swap, frames: []Dec
 		fill_cells: int
 		kept.fill, fill_cells = keep(&b, frame.fill)
 		assert(fill_cells <= 1, "editor: fill is wider than one column")
+		d.decor.behind[i].text, _ = keep(&b, frame.behind)
+		d.decor.behind[i].style = frame.behind_style
 		d.decor.frames[i], d.decor.styles[tag] = kept, frame.style
 	}
 	return true
@@ -91,7 +116,38 @@ _free_decor :: proc(decor: ^Decor) {
 	delete(decor.frames)
 	delete(decor.bytes)
 	delete(decor.styles)
+	delete(decor.behind)
 	decor^ = {}
+}
+
+// row_width returns how wide a row of d is in the narrowest pane that shows it,
+// or would be in the one in focus.
+row_width :: proc(e: ^Editor, d: ^Document) -> int {
+	narrowest :: proc(e: ^Editor, d: ^Document, node: ^Split_Node) -> int {
+		if node == nil do return max(int)
+		if !node.is_leaf do return min(narrowest(e, d, node.first), narrowest(e, d, node.second))
+		if node.pane.document != d || node.pane.rect.cols <= 0 do return max(int)
+		return _flow_for(e, d, &d.view, node.pane.rect.cols).width
+	}
+	width := narrowest(e, d, e.root_pane)
+	return width if width < max(int) else flow(e, d).width
+}
+
+// _fire_looks calls on_look for what the panes below node show.
+@(private)
+_fire_looks :: proc(e: ^Editor, node: ^Split_Node) {
+	if node == nil do return
+	if !node.is_leaf {
+		_fire_looks(e, node.first)
+		_fire_looks(e, node.second)
+		return
+	}
+	d := node.pane.document
+	if d == nil do return
+	look := Look{row_width(e, d), e.options.emoji}
+	if look == d.look do return
+	d.look = look
+	for hook in e.hooks do if hook.on_look != nil do hook.on_look(e, hook.data, d)
 }
 
 // _decor_for returns what a flow over d as view shows it needs.
@@ -99,7 +155,9 @@ _free_decor :: proc(decor: ^Decor) {
 _decor_for :: proc(e: ^Editor, d: ^Document, view: ^View) -> (decor: ^layout.Decor, raw: int) {
 	if d.decor.version != d.version || !e.options.wrap || len(d.decor.styles) == 0 do return nil, 0
 	if d != e.current || view != &d.view do return &d.decor.lines, -1
-	return &d.decor.lines, rope.line_of(d.text, min(view.cursor, rope.length(d.text)))
+	raw = rope.line_of(d.text, min(view.cursor, rope.length(d.text)))
+	if d.growing && raw >= layout.last_line(d.text) do raw = -1
+	return &d.decor.lines, raw
 }
 
 // _draw_behind draws what the frame of line has behind its text, which ends at
@@ -107,10 +165,13 @@ _decor_for :: proc(e: ^Editor, d: ^Document, view: ^View) -> (decor: ^layout.Dec
 @(private)
 _draw_behind :: proc(e: ^Editor, d: ^Document, f: layout.Flow, line, row, text_col, column, max_col: int) -> int {
 	frame := layout.frame_of(f, line)
-	if frame == nil || frame.fill == "" && frame.tail == "" do return column
+	if frame == nil do return column
 	style := d.decor.styles[frame.tag]
+	behind := d.decor.behind[frame.tag - len(d.decor.swaps)]
 	right := min(text_col + f.width, max_col)
 	column := column
+	column = _draw_line(e, row, column, behind.text, behind.style, max_col)
+	if frame.fill == "" && frame.tail == "" do return column
 	tail_at := right - frame.tail_cells
 	if tail_at < column do tail_at = right // no room for it
 	if frame.fill != "" do for column < tail_at do column = _draw_line(e, row, column, frame.fill, style, tail_at)

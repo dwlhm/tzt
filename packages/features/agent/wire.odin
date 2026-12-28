@@ -48,6 +48,7 @@ Tool :: struct {
 	id, title, kind, status: string,
 	places, input, content:  string,
 	told:                    bool,
+	part:                    int, // where it was told
 }
 
 @(private)
@@ -115,7 +116,7 @@ _lose :: proc(t: ^Talk, why: string) {
 	_expect_nothing(t)
 	first, _, _ := strings.partition(why, "\n")
 	if turn := _turn(t); turn != nil && turn.phase != .Settling {
-		_put_line(t, "\n[%s is gone: %s]", t.name, _clone_visible(why, context.temp_allocator))
+		_put_note(t, .Trouble, "\n[%s is gone: %s]", t.name, _clone_visible(why, context.temp_allocator))
 		_end_turn(t)
 	}
 	editor.fail(t.a.e, "%s is gone: %s", t.name, first)
@@ -208,7 +209,7 @@ _received :: proc(p: ^process.Process, data: rawptr, message: rawptr) {
 		if t == nil do return
 		t.garbled += 1
 		if t.garbled <= GARBLED_MAX && _turn(t) != nil {
-			_put_line(t, "[not a message: %s]", _clone_visible(rpc.one_line(m.garbled), context.temp_allocator))
+			_put_note(t, .Note, "[not a message: %s]", _clone_visible(rpc.one_line(m.garbled), context.temp_allocator))
 		}
 		return
 	case .Value:
@@ -306,7 +307,7 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 		if session == "" {
 			t.state = .Connected
 			if needs_login do _tell_login(t, why)
-			else do _put_line(t, "[no session: %s]", why if failed else "it gave no name for one")
+			else do _put_note(t, .Trouble, "[no session: %s]", why if failed else "it gave no name for one")
 			_end_turn(t)
 			editor.fail(e, "%s needs a login" if needs_login else "%s did not start a session", t.name)
 			return
@@ -314,7 +315,7 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 		t.session = strings.clone(session)
 		t.state = .Ready
 		t.sessions += 1
-		if t.sessions > 1 do _put_line(t, "[this is a new session: %s does not know what is said above]", t.name)
+		if t.sessions > 1 do _put_note(t, .Note, "[this is a new session: %s does not know what is said above]", t.name)
 		_advance(t)
 	case .Prompt:
 		turn := _turn(t)
@@ -325,13 +326,13 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 			_tell_login(t, why)
 			editor.fail(e, "%s needs a login", t.name)
 		case failed && turn.phase != .Cancelling:
-			_put_line(t, "\n[error: %s]", why)
+			_put_note(t, .Trouble, "\n[error: %s]", why)
 			first, _, _ := strings.partition(why, "\n")
 			editor.fail(e, "%s: %s", t.name, first)
 		case turn.phase == .Cancelling:
-			_put_line(t, "\n[stopped]")
+			_put_note(t, .Stop, "\n[stopped]")
 		case reason != "end_turn":
-			_put_line(t, "\n[stopped: %s]", _clone_visible(rpc.one_line(reason), context.temp_allocator) if reason != "" else "it gave no reason")
+			_put_note(t, .Stop, "\n[stopped: %s]", _clone_visible(rpc.one_line(reason), context.temp_allocator) if reason != "" else "it gave no reason")
 		}
 		_end_turn(t)
 	case .Login:
@@ -342,11 +343,11 @@ _answered :: proc(t: ^Talk, asked: Asked, result, problem: json.Object, failed: 
 
 @(private)
 _tell_login :: proc(t: ^Talk, why: string) {
-	_put_line(t, "\n[%s needs a login: %s]", t.name, why)
+	_put_note(t, .Trouble, "\n[%s needs a login: %s]", t.name, why)
 	for login in t.logins {
-		_put_line(t, "  :agent-login %s   %s%s%s", _clone_visible(login.id, context.temp_allocator), login.name, ": " if login.about != "" else "", login.about)
+		_put_note(t, .Trouble, "  :agent-login %s   %s%s%s", _clone_visible(login.id, context.temp_allocator), login.name, ": " if login.about != "" else "", login.about)
 	}
-	_put_line(t, "  Or log in with the program itself, in a terminal: %s", t.command)
+	_put_note(t, .Trouble, "  Or log in with the program itself, in a terminal: %s", t.command)
 }
 
 @(private)
@@ -386,7 +387,7 @@ _update :: proc(t: ^Talk, params: json.Object, details: ^Details) {
 	case "current_mode_update":
 		mode, _ := update["currentModeId"].(json.String)
 		_speak(t, .Work)
-		_put_line(t, "[mode: %s]", _clone_visible(rpc.one_line(mode), context.temp_allocator))
+		_put_note(t, .Note, "[mode: %s]", _clone_visible(rpc.one_line(mode), context.temp_allocator))
 	}
 }
 
@@ -425,14 +426,25 @@ _tell_tool :: proc(t: ^Talk, tool: ^Tool) {
 	if _turn(t) == nil do return // its output belongs to a turn that is over
 	over := tool.status == "completed" || tool.status == "failed"
 	_speak(t, .Work)
+	if !t.at_start do _put(t, "\n")
+	parts := &t.area.page.parts
+	defer t.kind, t.fresh = .Work, true
 	if !tool.told {
 		tool.told = true
+		t.kind, t.fresh = .Work, true
 		_put_line(t, "* %s%s%s", tool.kind, ": " if tool.kind != "" else "", tool.title)
 		_put_indented(t, tool.places)
+		tool.part = len(parts) - 1
 	}
 	if !over do return
+	t.kind, t.fresh = .Result, true
 	_put_line(t, "* %s: %s", tool.status, tool.title)
 	_put_indented(t, tool.content)
+	result := &parts[len(parts) - 1]
+	result.outcome = .Good if tool.status == "completed" else .Bad
+	result.paired = tool.part == len(parts) - 2
+	parts[tool.part].outcome = result.outcome
+	_repaint(&t.area.page, tool.part)
 	delete(tool.content)
 	tool.content = ""
 	delete(tool.status)
@@ -472,7 +484,7 @@ _tell_plan :: proc(t: ^Talk, update: json.Object) {
 	delete(t.plan)
 	t.plan = strings.clone(plan)
 	_speak(t, .Work)
-	_put_line(t, "plan:")
+	_put_line(t, PLAN)
 	_put_indented(t, plan)
 }
 

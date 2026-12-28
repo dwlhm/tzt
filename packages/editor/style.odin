@@ -42,6 +42,17 @@ Theme :: struct {
 	mode_visual:     screen.Style,
 	popup:           screen.Style,
 	popup_selected:  screen.Style,
+	heading:         screen.Style, // these are for text with a form, like Markdown
+	strong:          screen.Style,
+	code:            screen.Style,
+	link:            screen.Style,
+	faint:           screen.Style, // what is there but seldom read
+	rule:            screen.Style, // lines and boxes around text
+	mine:            screen.Style, // what the person says, in a conversation
+	theirs:          screen.Style, // and who answers
+	good:            screen.Style,
+	warn:            screen.Style,
+	bad:             screen.Style,
 }
 
 // indexed is the colour with this index in the terminal's palette of 256.
@@ -85,6 +96,17 @@ default_theme :: proc() -> Theme {
 		mode_visual     = {fg = _indexed(BLACK), bg = _indexed(YELLOW), attrs = {.Bold}},
 		popup           = {fg = _indexed(TEXT), bg = _indexed(237)},
 		popup_selected  = {fg = _indexed(255), bg = _indexed(24), attrs = {.Bold}},
+		heading         = {fg = _indexed(222), attrs = {.Bold}},
+		strong          = {attrs = {.Bold}},
+		code            = {fg = _indexed(216), bg = _indexed(BAR)},
+		link            = {fg = _indexed(CYAN), attrs = {.Underline}},
+		faint           = {fg = _indexed(245)},
+		rule            = {fg = _indexed(LINE)},
+		mine            = {fg = _indexed(BLUE), attrs = {.Bold}},
+		theirs          = {fg = _indexed(PURPLE), attrs = {.Bold}},
+		good            = {fg = _indexed(GREEN), attrs = {.Bold}},
+		warn            = {fg = _indexed(YELLOW)},
+		bad             = {fg = _indexed(RED), attrs = {.Bold}},
 	}
 }
 
@@ -121,6 +143,17 @@ ROLE_OFFSETS := [?]struct {
 	{"mode_visual", offset_of(Theme, mode_visual)},
 	{"popup", offset_of(Theme, popup)},
 	{"popup_selected", offset_of(Theme, popup_selected)},
+	{"heading", offset_of(Theme, heading)},
+	{"strong", offset_of(Theme, strong)},
+	{"code", offset_of(Theme, code)},
+	{"link", offset_of(Theme, link)},
+	{"faint", offset_of(Theme, faint)},
+	{"rule", offset_of(Theme, rule)},
+	{"mine", offset_of(Theme, mine)},
+	{"theirs", offset_of(Theme, theirs)},
+	{"good", offset_of(Theme, good)},
+	{"warn", offset_of(Theme, warn)},
+	{"bad", offset_of(Theme, bad)},
 }
 
 theme_role :: proc(t: ^Theme, role: string) -> (^screen.Style, bool) {

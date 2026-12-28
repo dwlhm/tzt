@@ -9,6 +9,7 @@ package agent
 import "core:fmt"
 import "core:strings"
 import "core:sync"
+import "core:time"
 import "tzt:editor"
 import "tzt:jobs"
 import "tzt:rope"
@@ -21,8 +22,13 @@ YOU :: "you"
 @(private)
 MARKER :: "=== " + YOU + " ==="
 
+// THINKING stands before a thought, PLAN above one, and REFUSED before a file.
 @(private)
-MARK_LAYER :: "agent"
+THINKING :: "(thinking) "
+@(private)
+PLAN :: "plan:"
+@(private)
+REFUSED :: "* refused to write "
 
 // TOOL_LINES is how much of the output of a tool is written down.
 @(private)
@@ -42,6 +48,7 @@ Voice :: enum {
 Area :: struct {
 	e:         ^editor.Editor, // set together with above
 	name, cwd: string,
+	page:      Page, // only for the owner's thread
 	mutex:     sync.Mutex, // for all below
 	at:        int, // the prompt starts here; -1: there is none now
 	above:     ^rope.Node, // the text then, of which all before at is history
@@ -57,6 +64,7 @@ _forget_area :: proc(state: rawptr) {
 	delete(area.cwd)
 	delete(area.prompt)
 	delete(area.message)
+	_free_page(&area.page)
 	free(area)
 }
 
@@ -149,9 +157,15 @@ _append :: proc(t: ^Talk, text: string) {
 	d := _document(t)
 	if d == nil do return
 	e := t.a.e
+	page := &t.area.page
+	if t.fresh || page.parts[len(page.parts) - 1].kind != t.kind do _start_part(page, d, t.kind)
+	t.fresh = false
+	_follow_edits(page, d)
+	page.dirty = min(page.dirty, rope.length(d.text))
 	// The cursor stays where the person types.
 	follow := d.state == t.touched && !(e.current == d && e.mode == editor.INSERT)
 	editor.append_text(e, d, text, follow)
+	page.version = d.version
 	t.at_start = text[len(text) - 1] == '\n'
 }
 
@@ -162,6 +176,21 @@ _put_line :: proc(t: ^Talk, format: string, arguments: ..any) {
 	_put(t, "\n")
 }
 
+// _put_note is for what tzt itself has to say. Who spoke goes on after it.
+@(private)
+_put_note :: proc(t: ^Talk, kind: Part_Kind, format: string, arguments: ..any) {
+	if !t.at_start do _put(t, "\n")
+	format := format
+	if strings.has_prefix(format, "\n") {
+		_put(t, "\n") // still part of what is above
+		format = format[1:]
+	}
+	before := t.kind
+	t.kind = kind
+	_put_line(t, format, ..arguments)
+	t.kind = before
+}
+
 // _speak starts a paragraph when somebody else speaks than before.
 @(private)
 _speak :: proc(t: ^Talk, voice: Voice) {
@@ -169,32 +198,25 @@ _speak :: proc(t: ^Talk, voice: Voice) {
 	if !t.at_start do _put(t, "\n")
 	if t.voice != .None do _put(t, "\n")
 	t.voice = voice
-	if voice == .Thought do _put(t, "(thinking) ")
+	switch voice {
+	case .None, .Said: t.kind = .Said
+	case .Thought: t.kind = .Thought
+	case .Work: t.kind = .Work
+	}
+	if voice == .Thought do _put(t, THINKING)
 }
 
-// _put_mark adds a line that stands out.
+// _put_mark adds a line that stands out. What comes after it is of the kind
+// below.
 @(private)
-_put_mark :: proc(t: ^Talk, line: string) {
+_put_mark :: proc(t: ^Talk, line: string, kind, below: Part_Kind) {
 	d := _document(t)
 	if d == nil do return
 	if !t.at_start do _append(t, "\n")
 	_append(t, "\n")
-	start := rope.length(d.text)
+	t.kind, t.fresh = kind, true
 	_append(t, fmt.tprintf("%s\n", line))
-	append(&t.marks, editor.Span{start, start + len(line), t.a.e.theme.keyword})
-	editor.set_spans(d, MARK_LAYER, d.version, t.marks[:])
-}
-
-// _color keeps the markers apart from the rest while the prompt is typed. They
-// are above it, so they have not moved.
-@(private)
-_color :: proc(t: ^Talk, d: ^editor.Document) {
-	at := t.area.at
-	if at < 0 || at > rope.length(d.text) || d.view.cursor < at do return
-	line: [len(MARKER) + 1]u8
-	if at >= len(line) && string(rope.read(d.text, at - len(line), line[:])) == MARKER + "\n" {
-		editor.set_spans(d, MARK_LAYER, d.version, t.marks[:])
-	}
+	t.kind, t.fresh = below, true
 }
 
 // _show_prompt opens the next prompt, with what is waiting for it. text is one
@@ -203,7 +225,7 @@ _color :: proc(t: ^Talk, d: ^editor.Document) {
 _show_prompt :: proc(t: ^Talk, text: string) {
 	d := _document(t)
 	if d == nil do return
-	_put_mark(t, MARKER)
+	_put_mark(t, MARKER, .You, .Prompt)
 	at := rope.length(d.text)
 	b := strings.builder_make(context.temp_allocator)
 	if text != "" do fmt.sbprintf(&b, "%s\n", text)
@@ -259,7 +281,8 @@ _begin_turn :: proc(t: ^Talk) {
 	t.voice, t.garbled = .None, 0
 	delete(t.plan)
 	t.plan = ""
-	_put_mark(t, fmt.tprintf("=== %s ===", t.name))
+	_put_mark(t, fmt.tprintf("=== %s ===", t.name), .They, .Said)
+	turn.began, turn.head = time.tick_now(), len(area.page.parts) - 1
 	if strings.builder_len(t.late) > 0 {
 		_put_line(t, "(said since the last turn)\n%s", strings.to_string(t.late))
 		strings.builder_reset(&t.late)
@@ -309,6 +332,7 @@ _tell :: proc(t: ^Talk) {
 	}
 	for q in t.a.questions do if q.talk == t do notice = "asks permission, Ctrl-g p"
 	editor.set_notice(d, notice)
+	d.growing = _turn(t) != nil
 }
 
 // _end_turn is for when no more comes for it. A prompt that was never sent
@@ -335,7 +359,8 @@ _close_turn :: proc(t: ^Talk, again: string) {
 	turn := _turn(t)
 	if len(turn.changes) > 0 {
 		t.voice = .None
-		_put_line(t, "\n[%d %s changed. :agent-review shows it, :agent-undo takes it back]", len(turn.changes), "file" if len(turn.changes) == 1 else "files")
+		_put_note(t, .Changes, "\n[%d %s changed. :agent-review shows it, :agent-undo takes it back]", len(turn.changes), "file" if len(turn.changes) == 1 else "files")
+		t.kind = .Changes
 		for change, i in turn.changes {
 			if i == SHOWN {
 				_put_line(t, "  and %d more", len(turn.changes) - SHOWN)
@@ -348,7 +373,16 @@ _close_turn :: proc(t: ^Talk, again: string) {
 	clear(&t.tools)
 	touched := t.touched
 	d := _document(t)
-	if d != nil && d.state != touched do _put_line(t, "[what was typed above while %s answered was not sent]", t.name)
+	if d != nil && turn.head < len(t.area.page.parts) {
+		head := &t.area.page.parts[turn.head]
+		delete(head.info)
+		seconds := int(time.duration_seconds(time.tick_since(turn.began)))
+		took := fmt.tprintf("%d min %d s", seconds / 60, seconds % 60) if seconds >= 60 else fmt.tprintf("%d s", seconds)
+		changed := len(turn.changes)
+		head.info = strings.clone(took) if changed == 0 else fmt.aprintf("%d %s · %s", changed, "file" if changed == 1 else "files", took)
+		_repaint(&t.area.page, turn.head)
+	}
+	if d != nil && d.state != touched do _put_note(t, .Note, "[what was typed above while %s answered was not sent]", t.name)
 	_show_prompt(t, again)
 	turn.phase = .Over
 	_tell(t)
@@ -367,7 +401,7 @@ _cmd_cancel :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 	switch turn.phase {
 	case .Preparing:
 		if t.taking != nil do sync.atomic_store(&t.taking.cancelled, true)
-		_put_line(t, "[not sent]")
+		_put_note(t, .Stop, "[not sent]")
 		_end_turn(t)
 		editor.say(e, "Not sent")
 	case .Running:
@@ -444,11 +478,11 @@ _snapshot_done :: proc(data: rawptr) {
 	turn.problem, job.problem = job.problem, ""
 	if job.after {
 		if turn.problem != "" {
-			_put_line(t, "\n[what it changed cannot be told: %s]", turn.problem)
+			_put_note(t, .Trouble, "\n[what it changed cannot be told: %s]", turn.problem)
 		} else {
 			turn.after = strings.clone(t.snapshot.tree)
 			turn.changes, job.changes = job.changes, nil
-			for line in job.unknown do _put_line(t, "[not covered by the snapshot: %s]", _clone_visible(line, context.temp_allocator))
+			for line in job.unknown do _put_note(t, .Note, "[not covered by the snapshot: %s]", _clone_visible(line, context.temp_allocator))
 			_delete_all(turn.uncovered)
 			turn.uncovered, job.unknown = job.unknown, nil
 		}
@@ -457,11 +491,11 @@ _snapshot_done :: proc(data: rawptr) {
 	}
 	turn.photographed = true
 	if turn.problem != "" {
-		_put_line(t, "[no snapshot: %s. This turn cannot be reviewed or undone]", turn.problem)
+		_put_note(t, .Note, "[no snapshot: %s. This turn cannot be reviewed or undone]", turn.problem)
 	} else {
 		turn.root, turn.before = strings.clone(t.snapshot.root), strings.clone(t.snapshot.tree)
 		for path, why in t.snapshot.uncovered {
-			if why != IGNORED do _put_line(t, "[not covered by the snapshot: %s, %s]", _clone_visible(path, context.temp_allocator), why)
+			if why != IGNORED do _put_note(t, .Note, "[not covered by the snapshot: %s, %s]", _clone_visible(path, context.temp_allocator), why)
 		}
 	}
 	_advance(t)
