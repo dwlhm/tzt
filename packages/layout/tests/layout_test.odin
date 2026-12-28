@@ -60,7 +60,47 @@ rows_agree_on_random_text :: proc(t: ^testing.T) {
 }
 
 @(test)
-rows_agree_on_a_very_long_line :: proc(t: ^testing.T) {
+words_stay_whole :: proc(t: ^testing.T) {
+	pool: rope.Pool
+	rope.pool_init(&pool)
+	defer rope.pool_destroy(&pool)
+	Case :: struct {
+		line:  string,
+		width: int,
+		rows:  []string,
+	}
+	cases := []Case {
+		{"one two three", 8, {"one two ", "three"}},
+		{"one two three", 7, {"one two ", "three"}}, // the blank is past the width
+		{"one two three", 6, {"one ", "two ", "three"}},
+		{"one two  x", 7, {"one two ", " x"}}, // only one blank is
+		{"a wonderful", 6, {"a ", "wonder", "ful"}},
+		{"wonderful a", 6, {"wonder", "ful a"}},
+		{"  indented", 6, {"  inde", "nted"}},
+		{"  in deep", 6, {"  in ", "deep"}},
+		{"漢字 漢字漢", 6, {"漢字 ", "漢字漢"}},
+		{"ends here ", 9, {"ends here "}},
+		{"a\tb", 8, {"a\t", "b"}},
+		{"word", 1, {"w", "o", "r", "d"}},
+		{"", 5, {""}},
+	}
+	for c in cases {
+		text := rope.from_bytes(&pool, transmute([]u8)c.line)
+		defer rope.release(&pool, text)
+		f := layout.Flow{text = text, width = c.width}
+		start := 0
+		for row, i in c.rows {
+			end, last := layout.row_end(f, start)
+			testing.expectf(t, c.line[start:end] == row, "%q at %d: %q, not %q", c.line, c.width, c.line[start:end], row)
+			testing.expect_value(t, last, i == len(c.rows) - 1)
+			start = end
+		}
+		expect_rows_agree(t, f)
+	}
+}
+
+@(test)
+rows_agree_on_a_very_long_line ::proc(t: ^testing.T) {
 	pool: rope.Pool
 	rope.pool_init(&pool)
 	defer rope.pool_destroy(&pool)

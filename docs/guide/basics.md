@@ -92,7 +92,7 @@ Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya sec
 | `:set tab-width <1..16>` | Atur lebar tab (default `8`) |
 | `:set expandtab on\|off` | Pakai spasi saat menekan `Tab` atau indent `>`/`<` |
 | `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
-| `:set wrap on\|off` | Aktifkan *soft-wrap* (`on`, default) atau scroll horizontal (`off`) |
+| `:set wrap on\|off` | Baris panjang dilipat per kata (`on`, default) atau di-scroll horizontal (`off`) |
 | `:set auto-pair on\|off` | Kurung dan tanda kutip ditutup otomatis saat mengetik (`on`, default). Lihat [Kurung Otomatis](code-editing.md#kurung-otomatis) |
 
 ### Mengganti tombol (`map`)
@@ -106,6 +106,24 @@ map NORMAL gb :open<Space>blame://{file}<CR>
 
 - Mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`.
 - Nama tombol: `<Esc>` `<CR>` `<Tab>` `<Space>` `<BS>` `<Del>` `<Up>` `<Down>` `<Left>` `<Right>` `<Home>` `<End>` `<PageUp>` `<PageDown>`, `<C-x>` untuk Ctrl, `<C-Space>`, dan `<lt>` untuk karakter `<`.
+
+### Mengganti warna (`color`)
+
+Baris `color <peran> <teks> <latar> [gaya...]` di file config mengganti warna bawaan. Warna adalah nomor palet 256, `-` berarti bawaan terminal, dan gaya adalah `bold`, `dim`, `italic`, `underline`, atau `reverse`:
+
+```text
+color mode_insert 16 114 bold
+color status_place 176 236
+```
+
+| Bagian | Peran |
+| --- | --- |
+| Status bar | `status`, `status_strong` (nama file dan posisi), `status_notice`, `status_place` (branch git) |
+| Mode di status bar | `mode_command`, `mode_insert`, `mode_visual` |
+| Nomor baris | `gutter`, `gutter_current` (baris kursor) |
+| Tanda git | `sign_add`, `sign_change`, `sign_delete` |
+| Kode | `keyword`, `string_lit`, `comment`, `number`, `type_name`, `function`, `diag_error`, `diag_warn` |
+| Lainnya | `selection`, `match`, `cursor`, `border`, `popup`, `popup_selected`, `error` |
 
 ---
 

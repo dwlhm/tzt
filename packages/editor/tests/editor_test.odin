@@ -57,7 +57,7 @@ start :: proc(e: ^editor.Editor) {
 	editor.init(e)
 	append(&e.sources, memory_source)
 	e.gutter = {width = proc(_: ^rope.Node) -> int {return 2}, label = proc(_: ^editor.Editor, _, _: int, _: []u8) -> string {return "|"}}
-	e.status = proc(e: ^editor.Editor, buf: []u8) -> string {return fmt.bprintf(buf, "my %s", "status")}
+	e.status = proc(e: ^editor.Editor, s: ^editor.Status) {editor.status_add(s, .Left, {}, "my %s", "status")}
 	e.keyboard.press = proc(e: ^editor.Editor, _: rawptr, key: keys.Key) {
 		if key.name != .Char do return
 		text := [1]u8{u8(key.char)}
@@ -328,6 +328,7 @@ spans_version_merge_and_render :: proc(t: ^testing.T) {
 	}))
 	// Selection on byte 0 ("i") merges theme.selection on top.
 	d.view.selection = {0, 1}
+	e.theme.selection = {attrs = {.Reverse}}
 
 	editor.draw(&e)
 	cols := e.display.columns

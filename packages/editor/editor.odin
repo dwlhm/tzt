@@ -36,7 +36,7 @@ Editor :: struct {
 	keyboard:  Keyboard,
 	keymap:    Keymap,
 	gutter:   Gutter,
-	status:    proc(e: ^Editor, buf: []u8) -> string,
+	status:    proc(e: ^Editor, s: ^Status), // fills the status line with status_add
 	mode:      string,
 	shape:     screen.Cursor_Shape,
 
@@ -73,6 +73,7 @@ Document :: struct {
 	listed:       u64, // for a list: higher than that of every list in focus before it
 	followed:     bool, // something was opened from it since its text was made
 	notice:       string, // shown in the status line until it is replaced; see set_notice
+	place:        string, // what the document is part of, for the status line; see set_place
 }
 
 Auto_Complete_Mode :: enum {
@@ -312,9 +313,19 @@ show :: proc(e: ^Editor, d: ^Document) {
 // set_notice says something about d that stays true for a while, unlike a
 // message, which the next key takes away. "" takes it back.
 set_notice :: proc(d: ^Document, text: string) {
-	if d.notice == text do return
-	delete(d.notice)
-	d.notice = strings.clone(text) if text != "" else ""
+	_replace(&d.notice, text)
+}
+
+// set_place says what d is part of, such as a branch. "" takes it back.
+set_place :: proc(d: ^Document, text: string) {
+	_replace(&d.place, text)
+}
+
+@(private)
+_replace :: proc(old: ^string, text: string) {
+	if old^ == text do return
+	delete(old^)
+	old^ = strings.clone(text) if text != "" else ""
 }
 
 modified :: proc(d: ^Document) -> bool {
@@ -551,6 +562,7 @@ _free_document :: proc(d: ^Document) {
 	buffer.destroy(&d.buffer)
 	delete(d.path)
 	delete(d.notice)
+	delete(d.place)
 	free(d)
 }
 

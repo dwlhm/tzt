@@ -33,29 +33,58 @@ Theme :: struct {
 	sign_change:     screen.Style,
 	sign_delete:     screen.Style,
 	cursor:          screen.Style, // where typing goes, too, beside the terminal's cursor
+	gutter_current:  screen.Style, // the line with the cursor
+	status_strong:   screen.Style, // parts of the status line that stand out from it
+	status_notice:   screen.Style,
+	status_place:    screen.Style,
+	mode_command:    screen.Style,
+	mode_insert:     screen.Style,
+	mode_visual:     screen.Style,
+	popup:           screen.Style,
+	popup_selected:  screen.Style,
 }
 
+// indexed is the colour with this index in the terminal's palette of 256.
+@(private)
+_indexed :: proc(index: int) -> Color {
+	return Color(index + 1)
+}
+
+// Each hue means one thing: blue where the person is, green what is good or
+// new, yellow what wants attention, red what is wrong or gone. The backgrounds
+// come with a text colour, so they also work on a light terminal.
 default_theme :: proc() -> Theme {
+	BLACK, TEXT, FAINT, LINE, BAR, RAISED :: 16, 252, 243, 240, 236, 239
+	BLUE, GREEN, YELLOW, RED, PURPLE, ORANGE, CYAN :: 75, 114, 221, 203, 176, 209, 80
 	return {
-		gutter          = {attrs = {.Dim}},
-		status          = {attrs = {.Reverse}},
-		status_inactive = {attrs = {.Dim, .Reverse}},
-		error           = {fg = 2, attrs = {.Bold}},
-		selection       = {attrs = {.Reverse}},
-		border          = {attrs = {.Dim}},
-		match           = {fg = 1, bg = 222, attrs = {.Bold}},
-		keyword         = {fg = 6, attrs = {.Bold}},
-		string_lit      = {fg = 3},
-		comment         = {fg = 245, attrs = {.Italic}},
-		number          = {fg = 209},
-		type_name       = {fg = 4},
-		function        = {fg = 5},
-		diag_error      = {fg = 2, attrs = {.Bold, .Underline}},
-		diag_warn       = {fg = 4, attrs = {.Underline}},
-		sign_add        = {fg = 3},
-		sign_change     = {fg = 4},
-		sign_delete     = {fg = 2},
-		cursor          = {fg = 1, bg = 216},
+		gutter          = {fg = _indexed(LINE)},
+		status          = {fg = _indexed(TEXT), bg = _indexed(BAR)},
+		status_inactive = {fg = _indexed(FAINT), bg = _indexed(BAR)},
+		error           = {fg = _indexed(RED), attrs = {.Bold}},
+		selection       = {fg = _indexed(255), bg = _indexed(24)},
+		border          = {fg = _indexed(LINE)},
+		match           = {fg = _indexed(BLACK), bg = _indexed(YELLOW), attrs = {.Bold}},
+		keyword         = {fg = _indexed(PURPLE), attrs = {.Bold}},
+		string_lit      = {fg = _indexed(GREEN)},
+		comment         = {fg = _indexed(245), attrs = {.Italic}},
+		number          = {fg = _indexed(ORANGE)},
+		type_name       = {fg = _indexed(CYAN)},
+		function        = {fg = _indexed(BLUE)},
+		diag_error      = {fg = _indexed(RED), attrs = {.Bold, .Underline}},
+		diag_warn       = {fg = _indexed(YELLOW), attrs = {.Underline}},
+		sign_add        = {fg = _indexed(GREEN)},
+		sign_change     = {fg = _indexed(YELLOW)},
+		sign_delete     = {fg = _indexed(RED)},
+		cursor          = {fg = _indexed(BLACK), bg = _indexed(216)},
+		gutter_current  = {fg = _indexed(BLUE), attrs = {.Bold}},
+		status_strong   = {fg = _indexed(255), bg = _indexed(RAISED)},
+		status_notice   = {fg = _indexed(YELLOW), bg = _indexed(BAR)},
+		status_place    = {fg = _indexed(PURPLE), bg = _indexed(BAR)},
+		mode_command    = {fg = _indexed(BLACK), bg = _indexed(BLUE), attrs = {.Bold}},
+		mode_insert     = {fg = _indexed(BLACK), bg = _indexed(GREEN), attrs = {.Bold}},
+		mode_visual     = {fg = _indexed(BLACK), bg = _indexed(YELLOW), attrs = {.Bold}},
+		popup           = {fg = _indexed(TEXT), bg = _indexed(237)},
+		popup_selected  = {fg = _indexed(255), bg = _indexed(24), attrs = {.Bold}},
 	}
 }
 
@@ -83,6 +112,15 @@ ROLE_OFFSETS := [?]struct {
 	{"sign_change", offset_of(Theme, sign_change)},
 	{"sign_delete", offset_of(Theme, sign_delete)},
 	{"cursor", offset_of(Theme, cursor)},
+	{"gutter_current", offset_of(Theme, gutter_current)},
+	{"status_strong", offset_of(Theme, status_strong)},
+	{"status_notice", offset_of(Theme, status_notice)},
+	{"status_place", offset_of(Theme, status_place)},
+	{"mode_command", offset_of(Theme, mode_command)},
+	{"mode_insert", offset_of(Theme, mode_insert)},
+	{"mode_visual", offset_of(Theme, mode_visual)},
+	{"popup", offset_of(Theme, popup)},
+	{"popup_selected", offset_of(Theme, popup_selected)},
 }
 
 theme_role :: proc(t: ^Theme, role: string) -> (^screen.Style, bool) {

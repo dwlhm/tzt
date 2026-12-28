@@ -274,6 +274,36 @@ names_and_filters_that_are_special :: proc(t: ^testing.T) {
 	become(t, &k, " ~  ")
 }
 
+// The index stays the same when a branch is made, so HEAD is watched as well.
+@(test)
+the_branch_is_shown_and_followed :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	repo := begin(t, &k, "signs-branch")
+	defer testkit.discard(repo)
+	defer testkit.stop(&k)
+	at :: proc(t: ^testing.T, k: ^testkit.Kit, want: string, loc := #caller_location) {
+		want := want
+		context.user_ptr = &want
+		ok := testkit.wait_until(k, proc(k: ^testkit.Kit) -> bool {return k.e.current.place == (^string)(context.user_ptr)^})
+		testing.expectf(t, ok, "the branch is %q, not %q", k.e.current.place, want, loc = loc)
+	}
+	git_exec(t, repo, {"checkout", "-q", "-b", "feat/one"})
+	at(t, &k, "feat/one")
+	git_exec(t, repo, {"checkout", "-q", "-b", "two"})
+	at(t, &k, "two")
+
+	// Without a branch the commit is shown.
+	git_exec(t, repo, {"checkout", "-q", "--detach"})
+	testing.expect(t, testkit.wait_until(&k, proc(k: ^testkit.Kit) -> bool {return k.e.current.place != "two"}))
+	testing.expect_value(t, len(k.e.current.place), 7)
+
+	// Out of the repository there is none.
+	outside := testkit.scratch(t, "signs-branch-outside")
+	defer testkit.discard(outside)
+	testkit.press(&k, fmt.tprintf(":w %s/copy.txt\r", outside))
+	at(t, &k, "")
+}
+
 // Git is asked once, however much is typed: with its index unreadable from
 // then on, signs still follow the text.
 @(test)

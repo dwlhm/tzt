@@ -2,7 +2,6 @@ package chrome
 
 // The status line and the line numbers.
 
-import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "tzt:editor"
@@ -18,27 +17,26 @@ add :: proc(e: ^editor.Editor) {
 MIN_DIGITS :: 3
 
 @(private)
-status :: proc(e: ^editor.Editor, buf: []u8) -> string {
-	d := e.current
-	line := rope.line_of(d.text, d.view.cursor)
-	note := editor.hidden_note(d.view)
-	return fmt.bprintf(
-		buf,
-		" %s  %s%s%s%s%s%s%s%s  %d:%d  %d lines",
-		e.mode,
-		// Before the path: a long one would push it off the screen.
-		"[" if d.notice != "" else "",
-		d.notice,
-		"]  " if d.notice != "" else "",
-		d.path if d.path != "" else "[new]",
-		" [+]" if editor.modified(d) else "",
-		" [saving]" if d.saving else "",
-		" " if note != "" else "",
-		note,
-		line + 1,
-		layout.column(editor.flow(e, d), d.view.cursor) + 1,
-		layout.last_line(d.text) + 1,
-	)
+status :: proc(e: ^editor.Editor, s: ^editor.Status) {
+	d, theme := e.current, &e.theme
+	mode := theme.mode_command
+	switch e.mode {
+	case editor.INSERT:
+		mode = theme.mode_insert
+	case editor.VISUAL, editor.VISUAL_LINE, editor.VISUAL_BLOCK:
+		mode = theme.mode_visual
+	}
+	editor.status_add(s, .Left, mode, " %s ", e.mode)
+	editor.status_add(s, .Left, theme.status_strong, " %s", d.path if d.path != "" else "[new]", shrink = true)
+	editor.status_add(s, .Left, theme.status_strong, "%s ", " [+]" if editor.modified(d) else "")
+	if d.saving do editor.status_add(s, .Left, theme.status, " [saving]")
+	if d.notice != "" do editor.status_add(s, .Left, theme.status_notice, " [%s]", d.notice)
+	if note := editor.hidden_note(d.view); note != "" do editor.status_add(s, .Left, theme.status, " %s", note)
+
+	if d.place != "" do editor.status_add(s, .Right, theme.status_place, "%s ", d.place)
+	line, last := rope.line_of(d.text, d.view.cursor), layout.last_line(d.text)
+	editor.status_add(s, .Right, theme.status, " %d %s ", last + 1, "line" if last == 0 else "lines")
+	editor.status_add(s, .Right, theme.status_strong, " %d:%d ", line + 1, layout.column(editor.flow(e, d), d.view.cursor) + 1)
 }
 
 @(private)

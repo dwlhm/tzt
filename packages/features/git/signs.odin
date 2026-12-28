@@ -4,6 +4,7 @@ package git
 // change to the next. Git is only asked for the text in the index, and again
 // when the index file changes; the buffer is compared here, also unsaved.
 
+import "core:os"
 import "core:path/filepath"
 import "core:strconv"
 import "core:strings"
@@ -55,7 +56,10 @@ Findings :: struct {
 	problem:     string,
 	index:       string, // the index file
 	index_stamp: u64, // of it, before it was read
-	blob:        string, // names the text in the index
+	head:        string, // the file that names the branch
+	head_stamp:  u64,
+	branch:      string, // or the start of the commit when there is none
+	blob:       string, // names the text in the index
 	base:        ^rope.Node, // that text
 }
 
@@ -125,6 +129,8 @@ remove :: proc(g: ^Git) {
 _free_findings :: proc(e: ^editor.Editor, f: ^Findings) {
 	delete(f.problem)
 	delete(f.index)
+	delete(f.head)
+	delete(f.branch)
 	delete(f.blob)
 	rope.release(&e.pool, f.base)
 	f^ = {}
@@ -173,6 +179,7 @@ _text_saved :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	case track.path != d.path:
 		_forget_track(g, track)
 		editor.clear_signs(d, SIGN_LAYER)
+		editor.set_place(d, "")
 	case track.standing == .Outside, track.standing == .Failed:
 		// There may be a repository around it now, or git works again. For the
 		// rest the index tells.
@@ -183,23 +190,32 @@ _text_saved :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 
 @(private)
 _forget_track :: proc(g: ^Git, track: ^Track) {
-	shared := false
 	for other, i in g.tracks do if other == track {
 		unordered_remove(&g.tracks, i)
 		break
 	}
-	for other in g.tracks do if other.index == track.index do shared = true
-	if !shared do watch.remove(&g.watcher, track.index)
+	_unwatch(g, track.index)
+	_unwatch(g, track.head)
 	_free_track(track)
+}
+
+// _unwatch is for a file that a track no longer needs; others still may.
+@(private)
+_unwatch :: proc(g: ^Git, path: string) {
+	if path == "" do return
+	for track in g.tracks do if track.index == path || track.head == path do return
+	watch.remove(&g.watcher, path)
 }
 
 @(private)
 _index_looked :: proc(data: rawptr, path: string, look: watch.Look) {
 	g := (^Git)(data)
 	now := disk.stamp(look.identity) if look.exists else 0
-	for track in g.tracks do if track.index == path && track.index_stamp != now {
-		track.stale = true
-		_compare_soon(g)
+	for track in g.tracks {
+		if track.index == path && track.index_stamp != now || track.head == path && track.head_stamp != now {
+			track.stale = true
+			_compare_soon(g)
+		}
 	}
 }
 
@@ -275,6 +291,7 @@ _ask_git :: proc(job: ^Compare_Job) -> Standing {
 	index = strings.trim_suffix(index, "\n")
 	job.index = strings.clone(index) if filepath.is_abs(index) else strings.concatenate({strings.trim_suffix(repo, "/"), "/", index})
 	if posix.stat(disk.c_path(job.index), &info) == .OK do job.index_stamp = disk.stamp(disk.identity(info))
+	_ask_branch(job)
 
 	listed: string
 	listed, problem = _git_stdout(repo, "ls-files", {"--literal-pathspecs", "ls-files", "--stage", "-z", "--", rel})
@@ -302,6 +319,21 @@ _ask_git :: proc(job: ^Compare_Job) -> Standing {
 	job.base = rope.from_bytes(&job.pool, res.stdout)
 	job.blob = strings.clone(fields[1])
 	return .Tracked
+}
+
+// _ask_branch reads HEAD, which is beside the index, also in a worktree. It is
+// watched like the index: a new branch leaves that one alone.
+@(private)
+_ask_branch :: proc(job: ^Compare_Job) {
+	HASH_SHOWN :: 7
+	REF :: "ref: refs/heads/"
+	job.head = strings.concatenate({filepath.dir(job.index), "/HEAD"})
+	info: posix.stat_t
+	if posix.stat(disk.c_path(job.head), &info) == .OK do job.head_stamp = disk.stamp(disk.identity(info))
+	data, err := os.read_entire_file(job.head, context.temp_allocator)
+	if err != nil do return // there is just no branch to show
+	head := strings.trim_space(string(data))
+	job.branch = strings.clone(head[len(REF):] if strings.has_prefix(head, REF) else head[:min(len(head), HASH_SHOWN)])
 }
 
 // _locate finds the repository a file is in and its path there. A link stands
@@ -340,14 +372,11 @@ _compare_done :: proc(data: rawptr) {
 	assert(d != nil, "git: a closed document is still tracked")
 
 	if job.ask {
-		index := track.index
 		track.findings, job.findings = job.findings, track.findings
-		if track.index != "" do watch.add(&track.git.watcher, track.index)
-		if index != "" && index != track.index {
-			used := false
-			for other in track.git.tracks do if other.index == index do used = true
-			if !used do watch.remove(&track.git.watcher, index)
-		}
+		for path in ([?]string{track.index, track.head}) do if path != "" do watch.add(&track.git.watcher, path)
+		_unwatch(track.git, job.index)
+		_unwatch(track.git, job.head)
+		editor.set_place(d, track.branch)
 	} else {
 		track.standing = job.standing
 	}

@@ -47,7 +47,8 @@ text_start :: proc(f: Flow, line: int) -> int {
 }
 
 // row_end returns where the row that starts at start ends, and whether the
-// line ends with it.
+// line ends with it. A row ends after a blank, so that words stay whole; a word
+// that is wider than a row is cut. The blank itself may be one past the width.
 row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 	line := rope.line_of(f.text, start)
 	stop := rope.line_end(f.text, line)
@@ -57,11 +58,24 @@ row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 	buf: [glyph.SHAPE_BUFFER]u8
 	stop_w := _tab_stop(f)
 	at, column := start, 0
+	word := start // where the word at at starts
+	inked := false // something before at is not blank
 	for at < stop && at < limit {
 		cluster := glyph.at(&r, at)
+		blank := glyph.class(cluster) == .Blank
+		full := column >= f.width
 		column += glyph.shape(cluster, column, &buf, stop_w).cells
-		if column > f.width && at > start do break
+		if column > f.width && at > start {
+			if blank && full {
+				at += len(cluster)
+			} else if !blank && word > start {
+				at = word
+			}
+			break
+		}
 		at += len(cluster)
+		inked |= !blank
+		if blank && inked do word = at // indentation stays with what it indents
 	}
 	return at, at >= stop
 }

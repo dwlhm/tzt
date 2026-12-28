@@ -218,7 +218,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		if label > 0 && start == line_text_start {
 			buf: [32]u8
 			text := e.gutter.label(e, line, line - layout.lines_between(f, cursor_line, line), buf[:])
-			_draw_line(e, screen_row, rect.col + signs, text, e.theme.gutter, text_col)
+			_draw_line(e, screen_row, rect.col + signs, text, e.theme.gutter_current if is_active && line == cursor_line else e.theme.gutter, text_col)
 		}
 		if signs > 0 && start == line_text_start {
 			if sign, ok := sign_at(d, line); ok {
@@ -410,7 +410,7 @@ _draw_popup :: proc(e: ^Editor, hint_row: int) {
 	for i in 0 ..< visible {
 		idx := top_item + i
 		row := start_row + i
-		style := e.theme.selection if idx == p.selected else e.theme.status
+		style := e.theme.popup_selected if idx == p.selected else e.theme.popup
 		for c in start_col ..< end_col do screen.put(s, row, c, " ", 1, style)
 		_draw_line(e, row, start_col + 1, p.items[idx], style, end_col)
 	}
@@ -420,9 +420,7 @@ _draw_popup :: proc(e: ^Editor, hint_row: int) {
 _draw_footer :: proc(e: ^Editor) {
 	s := &e.display
 	status, last := s.rows - 2, s.rows - 1
-	screen.fill(s, status, 0, e.theme.status)
-	buf: [1024]u8
-	if e.status != nil do _draw_line(e, status, 0, e.status(e, buf[:]), e.theme.status, s.columns)
+	_draw_status(e, status)
 	if e.prompt.active {
 		column := _draw_line(e, last, 0, e.prompt.label, {}, s.columns)
 		column = _draw_line(e, last, column, string(e.prompt.text[:]), {}, s.columns)
