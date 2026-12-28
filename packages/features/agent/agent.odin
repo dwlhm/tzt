@@ -47,6 +47,8 @@ Agent :: struct {
 @(private)
 Recipe :: struct {
 	name, command: string,
+	earlier:       [dynamic]Earlier, // the sessions it told last, the latest first
+	listed:        bool, // it was asked for them
 }
 
 @(private)
@@ -98,6 +100,11 @@ Talk :: struct {
 	first_mode: string, // that the session started in
 	chosen:     [dynamic]Chosen, // by the person, the latest last
 	asked_for:  map[int]Chosen, // by the number of the request; see _set
+	can_list:   bool, // the agent tells its earlier sessions
+	can_load:   bool, // and tells one again
+	listing:    int, // the page of that list that is asked for; 0: none is
+	replay:     Replay,
+	replayed:   bool, // its text is that of an earlier session
 }
 
 // Link is what a process knows of its conversation, which may go first.
@@ -152,6 +159,8 @@ add :: proc(e: ^editor.Editor) -> ^Agent {
 		{"agent-config", _cmd_config, "", "name a coding agent: agent-config <name> <command>"},
 		{"agent-list", _cmd_list, "<C-g>l", "list the conversations, to go to one, start one or end one"},
 		{"agent-new", _cmd_new, "<C-g>n", "start another conversation: agent-new [name]"},
+		{"agent-earlier", _cmd_earlier, "", "list what was talked about with an agent before: agent-earlier <name>"},
+		{"agent-resume", _cmd_resume, "", "go on with an earlier conversation, chosen in the list: agent-resume <name> <session>"},
 		{"agent-send", _cmd_send, "<C-g>s", "put the selection, line, list or diff in the prompt of the agent: agent-send [all or diagnostics]"},
 		{"agent-cancel", _cmd_cancel, "<C-g>c", "stop the answer of the agent"},
 		{"agent-question", _cmd_question, "<C-g>p", "show what the agent asks permission for"},
@@ -176,9 +185,11 @@ remove :: proc(a: ^Agent) {
 		process.abandon(link.process)
 		free(link)
 	}
-	for recipe in a.recipes {
+	for &recipe in a.recipes {
 		delete(recipe.name)
 		delete(recipe.command)
+		_forget_earlier(&recipe)
+		delete(recipe.earlier)
 	}
 	delete(a.recipes)
 	delete(a.talks)
@@ -219,12 +230,12 @@ _cmd_config :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 		editor.fail(e, "Usage: agent <name> <command>")
 		return
 	}
-	for &recipe in a.recipes do if recipe.name == name {
+	if recipe := _recipe_of(a, name); recipe != nil {
 		delete(recipe.command)
 		recipe.command = strings.clone(command)
 		return
 	}
-	append(&a.recipes, Recipe{strings.clone(name), strings.clone(command)})
+	append(&a.recipes, Recipe{name = strings.clone(name), command = strings.clone(command)})
 }
 
 @(private)
@@ -302,9 +313,12 @@ _say_no_recipe :: proc(a: ^Agent) {
 	editor.fail(a.e, "No agent is named: put `agent <name> <command>` in the config, see docs/agent.md")
 }
 
+// _recipe_of returns the recipe called name, or nil. It is valid until the
+// config names another agent.
 @(private)
-_say_unknown :: proc(a: ^Agent, name: string) {
-	editor.fail(a.e, "No agent is called %s: put `agent %s <command>` in the config", name, name)
+_recipe_of :: proc(a: ^Agent, name: string) -> (found: ^Recipe) {
+	for &recipe in a.recipes do if recipe.name == name do found = &recipe
+	return
 }
 
 // _want_talk returns the conversation with the agent called name, a new one if
@@ -334,9 +348,7 @@ _want_talk :: proc(a: ^Agent, name: string) -> ^Talk {
 		return nil
 	}
 	if t := _last_used(a, name); t != nil do return t
-	for recipe in a.recipes do if recipe.name == name do return _new_talk(a, recipe)
-	_say_unknown(a, name)
-	return nil
+	return _new_talk(a, name)
 }
 
 // _free_name returns the name of agent, with the lowest number that no
@@ -353,8 +365,14 @@ _free_name :: proc(a: ^Agent, agent: string) -> string {
 	}
 }
 
+// _new_talk opens another conversation with agent. nil: it has said why.
 @(private)
-_new_talk :: proc(a: ^Agent, recipe: Recipe) -> ^Talk {
+_new_talk :: proc(a: ^Agent, agent: string) -> ^Talk {
+	recipe := _recipe_of(a, agent)
+	if recipe == nil {
+		editor.fail(a.e, "No agent is called %s: put `agent %s <command>` in the config", agent, agent)
+		return nil
+	}
 	directory, err := os.get_working_directory(context.temp_allocator)
 	real, ok := disk.real_path(directory)
 	if err != nil || !ok {
@@ -439,6 +457,7 @@ _drop_talk :: proc(t: ^Talk) {
 	delete(t.name)
 	delete(t.agent)
 	delete(t.title)
+	delete(t.replay.id)
 	for other, i in a.talks do if other == t {
 		ordered_remove(&a.talks, i)
 		break

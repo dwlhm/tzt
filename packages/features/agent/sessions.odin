@@ -33,8 +33,16 @@ _cmd_list :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		editor.show(e, d) // what was deleted there waits for :w
 		return
 	}
+	_show_list(a, _file_before(e))
+}
+
+// _show_list shows the list to a person who comes from the file from, and asks
+// the agents what else there is.
+@(private)
+_show_list :: proc(a: ^Agent, from: u64) {
+	for recipe in a.recipes do if t := _last_used(a, recipe.name); t != nil do _ask_earlier(t)
 	menu := _list_talks(a)
-	menu.from = _file_before(e)
+	menu.from = from
 	at := 0
 	for line, i in menu.lines do if line.command != "" {
 		at = i
@@ -42,7 +50,7 @@ _cmd_list :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 	}
 	here := _talk_here(a)
 	for line, i in menu.lines do if here != nil && line.talk == here.document do at = i
-	_open_menu(e, LIST, menu, at, _save_list)
+	_open_menu(a.e, LIST, menu, at, _save_list)
 }
 
 // _file_before returns the file that the person comes from, also by way of the
@@ -65,12 +73,8 @@ _cmd_new :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 		_cmd_list(e, a, "", false)
 		return
 	}
-	for recipe in a.recipes do if recipe.name == name {
-		from := _leave_list(a)
-		if t := _new_talk(a, recipe); t != nil do _enter(t, from)
-		return
-	}
-	_say_unknown(a, name)
+	from := _leave_list(a)
+	if t := _new_talk(a, name); t != nil do _enter(t, from)
 }
 
 // _leave_list returns the file that the person comes from, or nil, and closes
@@ -114,6 +118,7 @@ _list_talks :: proc(a: ^Agent) -> ^Menu {
 		_add_line(menu, "New", theme.heading)
 		for recipe in a.recipes do _add_line(menu, fmt.tprintf("  + %s", recipe.name), {}, "agent-new", recipe.name)
 	}
+	_list_earlier(a, menu)
 	return menu
 }
 
@@ -128,6 +133,7 @@ _state_of :: proc(t: ^Talk) -> string {
 	switch {
 	case _asks(t): return "asks permission"
 	case _turn(t) != nil: return "answering"
+	case t.replay.id != "": return "loading"
 	case t.link == nil: return "not running"
 	case t.state != .Ready: return "starting" if t.state != .Connected else "no session"
 	}
@@ -154,6 +160,11 @@ _title_of :: proc(t: ^Talk) -> string {
 			break
 		}
 	}
+	return _cut_title(title)
+}
+
+@(private)
+_cut_title :: proc(title: string) -> string {
 	if utf8.rune_count_in_string(title) <= TITLE_MAX do return title
 	return fmt.tprintf("%s…", title[:utf8.rune_offset(title, TITLE_MAX)])
 }

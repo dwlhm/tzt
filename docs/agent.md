@@ -83,6 +83,15 @@ conversation with `agy` is called `agy#2`, and `:agent agy#2` goes there.
 Agents that work in the same directory at the same time see each other's
 changes; see [Review and undo](#review-and-undo).
 
+Below `Earlier` are conversations from before, for agents that keep them, also
+those you had in the agent's own program in this directory. `Enter` on one has
+the agent tell it again, and you go on where it ended. An agent that does not
+run yet has to be started for that: `Enter` on `… show those with agy`. Turns
+from before cannot be reviewed or undone.
+
+The agent decides what it keeps. Some, such as OpenCode, also keep a
+conversation in which nothing was said, so opening one there leaves an entry.
+
 ## Model, mode and commands
 
 What there is to choose comes from the agent, and differs between agents. The
@@ -202,5 +211,5 @@ with the end of what the program wrote as its error output. A prompt that was
 not sent is there again, as an unsaved change that `:q` does not throw away. The
 next `:w` starts the program anew; it then does not know what was said before.
 
-Conversations are not kept after tzt ends. `:w name` saves one as an ordinary
-file and ends the agent.
+tzt itself keeps no conversation after it ends; an agent that does is asked for
+it in the list. `:w name` saves one as an ordinary file and ends the agent.

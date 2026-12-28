@@ -51,7 +51,7 @@ def until_cancel():
 def put(path, text, mode="w"):
     with open(f"{work}/{path}", mode) as f: f.write(text)
 def turn(text): return "end_turn"
-offer = {}
+offer, able = {}, {}
 def opened(): pass
 def other(method, params): return {}
 exec(open(f"{here}/script.py").read())
@@ -59,7 +59,7 @@ while True:
     m = recv()
     method = m.get("method")
     log(method, m.get("params"))
-    if method == "initialize": send({"id": m["id"], "result": {"protocolVersion": version, "agentCapabilities": {}, "authMethods": methods}})
+    if method == "initialize": send({"id": m["id"], "result": {"protocolVersion": version, "agentCapabilities": able, "authMethods": methods}})
     elif method == "authenticate": login = None; send({"id": m["id"], "result": {}})
     elif method == "session/new":
         if login: send({"id": m["id"], "error": {"code": -32000, "message": login}})

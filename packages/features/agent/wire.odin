@@ -37,6 +37,8 @@ Asked :: enum {
 	Prompt,
 	Login,
 	Set,
+	List,
+	Load,
 }
 
 // Login is a way to log in that the agent offers.
@@ -115,6 +117,7 @@ _lose :: proc(t: ^Talk, why: string) {
 		t.link.talk = nil
 		t.link = nil
 	}
+	_end_replay(t)
 	_forget_session(t)
 	_expect_nothing(t)
 	first, _, _ := strings.partition(why, "\n")
@@ -129,6 +132,7 @@ _lose :: proc(t: ^Talk, why: string) {
 @(private)
 _forget_session :: proc(t: ^Talk) {
 	t.state = .Off
+	t.can_list, t.can_load, t.listing = false, false, 0
 	delete(t.session)
 	t.session = ""
 	delete(t.log)
@@ -187,8 +191,28 @@ _refuse :: proc(t: ^Talk, id: string, code: int, why: string) {
 
 @(private)
 _open_session :: proc(t: ^Talk) {
+	if t.replay.id != "" && !t.can_load {
+		editor.fail(t.a.e, "%s cannot go on with an earlier conversation", t.name)
+		_end_replay(t)
+		if t.session != "" {
+			_tell(t)
+			return
+		}
+	}
 	t.state = .Opening
 	_expect_within(t, t.a.start_ms)
+	delete(t.session)
+	t.session = ""
+	if t.replay.id != "" {
+		t.session = strings.clone(t.replay.id) // it is told before the answer
+		for chosen in t.chosen do _free_chosen(chosen) // for another session
+		clear(&t.chosen)
+		_ask(t, .Load, "session/load", fmt.tprintf(
+			`{{"sessionId":"%s","cwd":"%s","mcpServers":[]}}`, rpc.escape(t.session), rpc.escape(t.cwd),
+		))
+		_tell(t)
+		return
+	}
 	_ask(t, .Session, "session/new", fmt.tprintf(`{{"cwd":"%s","mcpServers":[]}}`, rpc.escape(t.cwd)))
 }
 
@@ -292,6 +316,10 @@ _answered :: proc(t: ^Talk, asked: Asked, number: int, result, problem: json.Obj
 			_lose(t, fmt.tprintf("it speaks version %d of the protocol, tzt speaks %d", version, PROTOCOL_VERSION))
 			return
 		}
+		able, _ := result["agentCapabilities"].(json.Object)
+		t.can_load, _ = able["loadSession"].(json.Boolean)
+		sessions, _ := able["sessionCapabilities"].(json.Object)
+		_, t.can_list = sessions["list"].(json.Object)
 		methods, _ := result["authMethods"].(json.Array)
 		for entry in methods {
 			method, _ := entry.(json.Object)
@@ -311,6 +339,7 @@ _answered :: proc(t: ^Talk, asked: Asked, number: int, result, problem: json.Obj
 		session, _ := result["sessionId"].(json.String)
 		if session == "" {
 			t.state = .Connected
+			_end_replay(t)
 			if _turn(t) == nil do _tell(t) // the next prompt says it
 			else if needs_login do _tell_login(t, why)
 			else do _put_note(t, .Trouble, "[no session: %s]", why if failed else "it gave no name for one")
@@ -323,8 +352,31 @@ _answered :: proc(t: ^Talk, asked: Asked, number: int, result, problem: json.Obj
 		t.sessions += 1
 		if t.sessions > 1 do _put_note(t, .Note, "[this is a new session: %s does not know what is said above]", t.name)
 		_learn_settings(t, result)
+		if t.replay.id != "" { // chosen meanwhile
+			_open_session(t)
+			return
+		}
 		_choose_again(t)
 		_advance(t) // it tells, too
+		_ask_for_list(t)
+	case .Load:
+		_expect_nothing(t)
+		if failed {
+			editor.fail(e, "%s could not open it: %s", t.name, rpc.one_line(why))
+			_end_replay(t)
+			delete(t.title)
+			t.title = ""
+			_open_session(t)
+			return
+		}
+		t.state = .Ready
+		t.sessions = 1
+		_learn_settings(t, result)
+		_end_replay(t)
+		_tell(t)
+		_ask_for_list(t)
+	case .List:
+		_was_listed(t, result, why, failed)
 	case .Prompt:
 		turn := _turn(t)
 		if turn == nil do return
@@ -387,7 +439,15 @@ _cmd_login :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) 
 @(private)
 _update :: proc(t: ^Talk, params: json.Object, details: ^Details) {
 	update, _ := params["update"].(json.Object)
-	switch what, _ := update["sessionUpdate"].(json.String); what {
+	what, _ := update["sessionUpdate"].(json.String)
+	if t.replay.id != "" do switch what {
+	case "user_message_chunk":
+		_tell_again(t, mine = true)
+		_put(t, _block_text(update["content"]))
+	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update", "plan":
+		_tell_again(t, mine = false)
+	}
+	switch what {
 	case "agent_message_chunk":
 		_speak(t, .Said)
 		if details != nil do _put_line(t, "\n%s", _keep_pictures(t, details))
@@ -473,7 +533,7 @@ _keep_pictures :: proc(t: ^Talk, details: ^Details) -> string {
 
 @(private)
 _tell_tool :: proc(t: ^Talk, tool: ^Tool) {
-	if _turn(t) == nil do return // its output belongs to a turn that is over
+	if !_hears(t) do return // its output belongs to a turn that is over
 	over := tool.status == "completed" || tool.status == "failed"
 	_speak(t, .Work)
 	if !t.at_start do _put(t, "\n")

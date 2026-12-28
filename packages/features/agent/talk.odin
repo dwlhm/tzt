@@ -85,6 +85,16 @@ _prompt_start :: proc(area: ^Area, text: ^rope.Node) -> int {
 	return at + len(line) if at >= 0 else -1
 }
 
+// _close_prompt lets nothing be sent until _open_prompt, and returns where the
+// prompt was, or -1.
+@(private)
+_close_prompt :: proc(area: ^Area, text: ^rope.Node) -> int {
+	sync.guard(&area.mutex)
+	start := _prompt_start(area, text)
+	area.at = -1
+	return start
+}
+
 // _entry leads to the end of the prompt, from the history and when nothing was
 // typed yet. Else, and while there is no prompt, typing starts at the cursor.
 @(private)
@@ -166,12 +176,18 @@ _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 	return .Saved
 }
 
+// _hears tells whether there is a place for what the agent says now.
+@(private)
+_hears :: proc(t: ^Talk) -> bool {
+	return _turn(t) != nil || t.replay.id != ""
+}
+
 // _put adds text to the conversation. Between turns that would end up in the
 // prompt, so it waits for the next one.
 @(private)
 _put :: proc(t: ^Talk, text: string) {
 	if text == "" do return
-	if _turn(t) == nil {
+	if !_hears(t) {
 		strings.write_string(&t.late, text)
 		return
 	}
@@ -249,9 +265,15 @@ _put_mark :: proc(t: ^Talk, line: string, kind, below: Part_Kind) {
 // that was not sent after all.
 @(private)
 _show_prompt :: proc(t: ^Talk, text: string) {
+	_put_mark(t, MARKER, .You, .Prompt)
+	_open_prompt(t, text)
+}
+
+// _open_prompt is _show_prompt below a marker that is there.
+@(private)
+_open_prompt :: proc(t: ^Talk, text: string) {
 	d := _document(t)
 	if d == nil do return
-	_put_mark(t, MARKER, .You, .Prompt)
 	at := rope.length(d.text)
 	b := strings.builder_make(context.temp_allocator)
 	if text != "" do fmt.sbprintf(&b, "%s\n", text)
@@ -369,6 +391,7 @@ _tell :: proc(t: ^Talk) {
 	case .Settling: notice = "looking at what changed"
 	case .Over:
 	}
+	else if t.replay.id != "" do notice = "loading"
 	else if t.state == .Starting || t.state == .Opening do notice = "starting"
 	for q in t.a.questions do if q.talk == t do notice = "asks permission, Ctrl-g p"
 	editor.set_notice(d, notice)
