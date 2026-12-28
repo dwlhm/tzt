@@ -263,10 +263,12 @@ with tempfile.TemporaryDirectory() as name:
     # A Markdown file as long as those that are shown with a form.
     notes = work / "notes.md"
     part = "## Part\n\nSome **words** with `code` and a [link](x.md).\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\n```\n\n"
-    notes.write_text(part * (60_000 // len(part)))
+    diagram = "```mermaid\ngraph TD\nA[Start] --> B{Ok?}\nB -->|no| A\nB -->|yes| C\n```\n\n"
+    notes.write_text("# Notes\n\n" + diagram + part * (60_000 // len(part)))
     t = Terminal([str(notes)], rows=50, columns=160, env=env)
     t.settle(0.3)
-    check("┌───┬───┐" in "\n".join(t.screen()), "Markdown is shown with a form")
+    shown = "\n".join(t.screen())
+    check("┌───┬───┐" in shown and "│ Start │" in shown, "Markdown is shown with a form, and its diagram drawn")
     measure("moving down in Markdown", ["j"] * 300)
     t.send("o"); t.frame()
     measure("typing in Markdown", list("the *quick* fox ") * 20)

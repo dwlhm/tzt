@@ -233,6 +233,12 @@ _fenced :: proc(out: ^Out, text: string, lines: []Line, first: int, look: Look) 
 	if is_short(line) {
 		put_frame(out, look, first, "╭─", "", theme.rule).fill = "─"
 		title := "" if language == "" else strings.concatenate({" ", language, " "}, context.temp_allocator)
+		if language == DIAGRAMS && end < len(lines) {
+			// In place of the picture stands why there is none.
+			if problem := _diagram(out, text, lines, first, end, look); problem != "" {
+				title = strings.concatenate({title, "· ", problem, " "}, context.temp_allocator)
+			}
+		}
 		put_swap(out, line.start, line.end, title, theme.type_name)
 	}
 	for i in first + 1 ..< end do put_frame(out, look, i, "│ ", "│ ", theme.rule)

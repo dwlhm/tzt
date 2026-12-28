@@ -51,6 +51,9 @@ with the cursor shows its text as it is, marks included.
 - A link shows its text, not its address. The address is on the line when the
   cursor is there. A text that looks like an address itself hides nothing.
 - `:set emoji off` shows signs in place of emoji.
+- Code in ` ```mermaid ` is drawn: flowcharts, sequence diagrams, and
+  `xychart-beta` with bars and lines. What tzt cannot draw truthfully stays
+  code, and the box around it says why. With the cursor on it you see its source.
 
 ## What is sent
 

@@ -11,15 +11,15 @@ import "tzt:markup"
 import "tzt:testkit"
 
 // A stage shows a text as Markdown, with the cursor on an extra last line.
-@(private = "file")
+@(private)
 Stage :: struct {
 	using kit: testkit.Kit,
 	pieces:    [dynamic]markup.Piece,
 }
 
-@(private = "file")
-show :: proc(s: ^Stage, text: string, columns := 40, indent := "") {
-	testkit.start(s, 40, columns)
+@(private)
+show :: proc(s: ^Stage, text: string, columns := 40, indent := "", rows := 40) {
+	testkit.start(s, rows, columns)
 	testkit.put(s, fmt.tprintf("%s\n\nend", text))
 	testkit.press(s, "G")
 	d := s.e.current
@@ -37,14 +37,14 @@ again :: proc(s: ^Stage, indent := "") {
 	markup.show_whole(d, &whole)
 }
 
-@(private = "file")
+@(private)
 stop :: proc(s: ^Stage) {
 	markup.pieces_free(&s.pieces)
 	testkit.stop(s)
 }
 
-@(private = "file")
-rows :: proc(s: ^Stage) -> string {
+@(private)
+shown :: proc(s: ^Stage) -> string {
 	b := strings.builder_make(context.temp_allocator)
 	for i in 0 ..< s.e.display.rows - 2 {
 		row := testkit.row(s, i)
@@ -88,7 +88,7 @@ marks_are_not_shown :: proc(t: ^testing.T) {
 	for c in cases {
 		s: Stage
 		show(&s, c.text, 60)
-		testing.expect_value(t, rows(&s), c.want)
+		testing.expect_value(t, shown(&s), c.want)
 		testing.expect_value(t, testkit.text(&s), fmt.tprintf("%s\n\nend", c.text))
 		stop(&s)
 	}
@@ -118,7 +118,7 @@ blocks_have_lines_around_them :: proc(t: ^testing.T) {
 	for c in cases {
 		s: Stage
 		show(&s, c.text, 30)
-		got := rows(&s)
+		got := shown(&s)
 		testing.expectf(t, strings.has_prefix(got, c.want), "%q is shown as\n%s\nand not\n%s", c.text, got, c.want)
 		stop(&s)
 	}
@@ -129,7 +129,7 @@ rows_hang_below_their_start :: proc(t: ^testing.T) {
 	s: Stage
 	show(&s, "- one two three\n\n> four five six", 13, indent = "  ")
 	defer stop(&s)
-	testing.expect_value(t, rows(&s), "  • one two\n    three\n\n  ▎ four five\n  ▎ six\n\n  end")
+	testing.expect_value(t, shown(&s), "  • one two\n    three\n\n  ▎ four five\n  ▎ six\n\n  end")
 }
 
 // Whatever is typed, edits that are followed piece by piece give the same as a
@@ -139,6 +139,7 @@ random_edits :: proc(t: ^testing.T) {
 	PARTS := []string {
 		"**", "*", "_", "`", "```\n", "```odin\n", "~~~\n", "\n", "\n\n", "| a | b |\n", "|---|:-:|\n", "|", "# ", "> ", "- ",
 		"1. ", "[x](y)", "![", "](", "\\", "word ", "漢字 ", "\t", "    ", "https://a.b/c ", "[ ] ", "\r\n", "\xff", "---\n", "~~",
+		"```mermaid\ngraph TD\nA --> B\n```\n", "```mermaid\n", "sequenceDiagram\n", "a ->> b: c\n",
 	}
 	s: Stage
 	show(&s, "")

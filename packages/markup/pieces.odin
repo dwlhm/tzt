@@ -25,17 +25,19 @@ look_of :: proc(e: ^editor.Editor, d: ^editor.Document, indent := "") -> Look {
 // Out takes the decor of one piece. Swaps, frames and spans must come in the
 // order of the text. Strings are borrowed until the piece is kept.
 Out :: struct {
-	swaps:  [dynamic]editor.Decor_Swap,
-	frames: [dynamic]editor.Decor_Frame,
-	spans:  [dynamic]editor.Span,
-	above:  editor.Decor_Frame, // for the line before the piece, if that is empty; behind "": none
+	swaps:   [dynamic]editor.Decor_Swap,
+	frames:  [dynamic]editor.Decor_Frame,
+	spans:   [dynamic]editor.Span,
+	figures: [dynamic]editor.Decor_Figure,
+	above:   editor.Decor_Frame, // for the line before the piece, if that is empty; behind "": none
 }
 
 out_make :: proc() -> Out {
 	return {
-		swaps  = make([dynamic]editor.Decor_Swap, context.temp_allocator),
-		frames = make([dynamic]editor.Decor_Frame, context.temp_allocator),
-		spans  = make([dynamic]editor.Span, context.temp_allocator),
+		swaps   = make([dynamic]editor.Decor_Swap, context.temp_allocator),
+		frames  = make([dynamic]editor.Decor_Frame, context.temp_allocator),
+		spans   = make([dynamic]editor.Span, context.temp_allocator),
+		figures = make([dynamic]editor.Decor_Figure, context.temp_allocator),
 	}
 }
 
@@ -46,6 +48,7 @@ Piece :: struct {
 	swaps:        []editor.Decor_Swap,
 	frames:       []editor.Decor_Frame,
 	spans:        []editor.Span,
+	figures:      []editor.Decor_Figure,
 	above:        editor.Decor_Frame,
 	strings:      []u8, // what all of the above point into
 }
@@ -64,6 +67,8 @@ _free_piece :: proc(piece: Piece) {
 	delete(piece.swaps)
 	delete(piece.frames)
 	delete(piece.spans)
+	for figure in piece.figures do delete(figure.runs)
+	delete(piece.figures)
 	delete(piece.strings)
 }
 
@@ -118,6 +123,7 @@ _keep :: proc(piece: ^Piece, out: ^Out) {
 	for swap in out.swaps do size += len(swap.text)
 	for &frame in out.frames do for text in frame_texts(&frame) do size += len(text^)
 	for text in frame_texts(&out.above) do size += len(text^)
+	for figure in out.figures do for run in figure.runs do size += len(run.text)
 	piece.strings = make([]u8, size)
 	used := 0
 	move :: proc(piece: ^Piece, used: ^int, text: ^string) {
@@ -135,6 +141,13 @@ _keep :: proc(piece: ^Piece, out: ^Out) {
 	copy(piece.swaps, out.swaps[:])
 	copy(piece.frames, out.frames[:])
 	copy(piece.spans, out.spans[:])
+	piece.figures = make([]editor.Decor_Figure, len(out.figures))
+	for figure, i in out.figures {
+		piece.figures[i] = figure
+		piece.figures[i].runs = make([]editor.Decor_Run, len(figure.runs))
+		copy(piece.figures[i].runs, figure.runs)
+		for &run in piece.figures[i].runs do move(piece, &used, &run.text)
+	}
 }
 
 // Whole puts the pieces of a document together.
@@ -167,6 +180,12 @@ add_pieces :: proc(w: ^Whole, pieces: []Piece) {
 			w.out.frames[len(w.out.frames) - 1].line += w.line
 		}
 		for span in piece.spans do append(&w.out.spans, editor.Span{span.start + w.bytes, span.end + w.bytes, span.style})
+		for figure in piece.figures {
+			append(&w.out.figures, figure)
+			last := &w.out.figures[len(w.out.figures) - 1]
+			last.first += w.line
+			last.last += w.line
+		}
 		w.bytes += piece.bytes
 		w.line += piece.lines
 		w.blank = piece.blank_end
@@ -178,7 +197,7 @@ LAYER :: "markup"
 
 // show_whole makes w the decor of d, whose whole text it must be for.
 show_whole :: proc(d: ^editor.Document, w: ^Whole) {
-	editor.set_decor(d, d.version, w.out.swaps[:], w.out.frames[:])
+	editor.set_decor(d, d.version, w.out.swaps[:], w.out.frames[:], w.out.figures[:])
 	editor.set_spans(d, LAYER, d.version, w.out.spans[:])
 }
 

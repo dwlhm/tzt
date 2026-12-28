@@ -94,7 +94,7 @@ Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya sec
 | `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
 | `:set wrap on\|off` | Baris panjang dilipat per kata (`on`, default) atau di-scroll horizontal (`off`) |
 | `:set auto-pair on\|off` | Kurung dan tanda kutip ditutup otomatis saat mengetik (`on`, default). Lihat [Kurung Otomatis](code-editing.md#kurung-otomatis) |
-| `:set decor on\|off` | File Markdown (`.md`, sampai 64 KB) dan percakapan agent ditampilkan rapi: judul, list, tabel, kotak kode (`on`, default), atau persis seperti teksnya (`off`). Isi file tidak berubah, dan baris kursor selalu tampil apa adanya |
+| `:set decor on\|off` | File Markdown (`.md`, sampai 64 KB) dan percakapan agent ditampilkan rapi: judul, list, tabel, kotak kode, dan diagram Mermaid (`on`, default), atau persis seperti teksnya (`off`). Isi file tidak berubah, dan baris kursor selalu tampil apa adanya |
 | `:set emoji on\|off` | Pakai emoji sebagai penanda di percakapan agent (`on`, default), atau tanda satu kolom (`off`) |
 
 ### Mengganti tombol (`map`)
