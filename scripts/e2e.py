@@ -260,6 +260,18 @@ with tempfile.TemporaryDirectory() as name:
     check(a == b and not t.read(0), "nothing runs while nothing happens")
     t.send("\x1b"); t.settle(); t.send(":q!\r"); t.end()
 
+    # A Markdown file as long as those that are shown with a form.
+    notes = work / "notes.md"
+    part = "## Part\n\nSome **words** with `code` and a [link](x.md).\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\n```\n\n"
+    notes.write_text(part * (60_000 // len(part)))
+    t = Terminal([str(notes)], rows=50, columns=160, env=env)
+    t.settle(0.3)
+    check("┌───┬───┐" in "\n".join(t.screen()), "Markdown is shown with a form")
+    measure("moving down in Markdown", ["j"] * 300)
+    t.send("o"); t.frame()
+    measure("typing in Markdown", list("the *quick* fox ") * 20)
+    t.send("\x1b"); t.settle(); t.send(":q!\r"); t.end()
+
     # The same budget where editors usually give up: one line of 10 MB.
     long_line = work / "long"
     long_line.write_text("word (paren) " * 800_000)

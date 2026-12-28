@@ -153,7 +153,7 @@ _fire_looks :: proc(e: ^Editor, node: ^Split_Node) {
 // _decor_for returns what a flow over d as view shows it needs.
 @(private)
 _decor_for :: proc(e: ^Editor, d: ^Document, view: ^View) -> (decor: ^layout.Decor, raw: int) {
-	if d.decor.version != d.version || !e.options.wrap || len(d.decor.styles) == 0 do return nil, 0
+	if d.decor.version != d.version || !e.options.wrap || !e.options.decor || len(d.decor.styles) == 0 do return nil, 0
 	if d != e.current || view != &d.view do return &d.decor.lines, -1
 	raw = rope.line_of(d.text, min(view.cursor, rope.length(d.text)))
 	if d.growing && raw >= layout.last_line(d.text) do raw = -1

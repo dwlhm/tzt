@@ -104,6 +104,7 @@ Options :: struct {
 	auto_complete:   Auto_Complete_Mode,
 	auto_pair:       bool, // typing ( types ), too
 	emoji:           bool, // in decor; else signs of one column
+	decor:           bool, // false: every text is shown as it is
 }
 
 View :: struct {
@@ -160,7 +161,7 @@ init :: proc(e: ^Editor) -> bool {
 	rope.pool_init(&e.pool)
 	jobs.init(&e.jobs) or_return
 	e.theme = default_theme()
-	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto, auto_pair = true, emoji = true}
+	e.options = {tab_width = glyph.TAB_STOP, wrap = true, auto_complete = .Auto, auto_pair = true, emoji = true, decor = true}
 	e.shape = .Block
 	_init_panes(e, _new_document(e, "", {}, nil, nil))
 	return true

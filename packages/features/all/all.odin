@@ -13,6 +13,7 @@ import "tzt:features/file"
 import "tzt:features/git"
 import "tzt:features/lists"
 import "tzt:features/lsp"
+import "tzt:features/markdown"
 import "tzt:features/project"
 import "tzt:features/provider"
 import "tzt:features/recovery"
@@ -36,6 +37,7 @@ All :: struct {
 	git:      ^git.Git,
 	session:  ^session.Session,
 	agent:    ^agent.Agent,
+	markdown: ^markdown.Markdown,
 }
 
 add :: proc(e: ^editor.Editor) -> All {
@@ -56,11 +58,12 @@ add :: proc(e: ^editor.Editor) -> All {
 	s := session.add(e)
 	c := config.add(e)
 	sy := syntax.add(e)
-	return {v, search.add(e), c, sy, l, p, pr, li, b, f, g, s, ag}
+	return {v, search.add(e), c, sy, l, p, pr, li, b, f, g, s, ag, markdown.add(e)}
 }
 
 remove :: proc(a: All) {
 	agent.remove(a.agent)
+	markdown.remove(a.markdown)
 	project.remove(a.project)
 	lists.remove(a.lists)
 	buffers.remove(a.buffers)
