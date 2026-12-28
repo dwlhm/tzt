@@ -1,0 +1,119 @@
+package editor
+
+// How a document looks where that is not how its text reads: parts of it shown
+// as something else, and lines with something around them. The text stays as it
+// is for every edit, search and copy, and the line with the cursor is shown
+// without swaps, so that nobody edits what they cannot see.
+
+import "core:strings"
+import "tzt:layout"
+import "tzt:rope"
+import "tzt:screen"
+
+// Decor_Swap shows text for the bytes [start, end) of one line, or nothing.
+Decor_Swap :: struct {
+	start, end: int,
+	text:       string,
+	style:      screen.Style,
+}
+
+// Decor_Frame puts first before the first row of line and rest before its
+// others. Behind the text fill, one column wide, goes on to the end of the row,
+// where tail stands.
+Decor_Frame :: struct {
+	line:                    int,
+	first, rest, fill, tail: string,
+	style:                   screen.Style,
+}
+
+Decor :: struct {
+	using lines: layout.Decor,
+	version:     u64, // of the text it is for; for any other it is not shown
+	bytes:       []u8, // what all its strings are in
+	styles:      []screen.Style, // tag is the index
+}
+
+// set_decor replaces the decor of d if version matches d.version. After the
+// next edit it is not shown until it is set again. Swaps must be in order and
+// apart, frames in order with one for a line. A line of more than
+// layout.SEGMENT bytes can have no swaps. All is copied.
+set_decor :: proc(d: ^Document, version: u64, swaps: []Decor_Swap, frames: []Decor_Frame) -> bool {
+	if d == nil || version != d.version do return false
+	_free_decor(&d.decor)
+	size := 0
+	for swap in swaps do size += len(swap.text)
+	for frame in frames do size += len(frame.first) + len(frame.rest) + len(frame.fill) + len(frame.tail)
+	d.decor = {
+		version = version,
+		bytes   = make([]u8, size),
+		styles  = make([]screen.Style, len(swaps) + len(frames)),
+		lines   = {swaps = make([]layout.Swap, len(swaps)), frames = make([]layout.Frame, len(frames))},
+	}
+	b := strings.builder_from_bytes(d.decor.bytes)
+	keep :: proc(b: ^strings.Builder, text: string) -> (kept: string, cells: int) {
+		from := strings.builder_len(b^)
+		strings.write_string(b, text)
+		kept = strings.to_string(b^)[from:]
+		cells, _ = _measure_line(kept, max(int))
+		return
+	}
+	length := rope.length(d.text)
+	behind := 0
+	for swap, i in swaps {
+		assert(behind <= swap.start && swap.start < swap.end && swap.end <= length, "editor: swaps are not in order")
+		behind = swap.end
+		text, cells := keep(&b, swap.text)
+		d.decor.swaps[i] = {swap.start, swap.end, text, cells, i}
+		d.decor.styles[i] = swap.style
+	}
+	for frame, i in frames {
+		assert(i == 0 || frames[i - 1].line < frame.line, "editor: frames are not in order")
+		tag := len(swaps) + i
+		kept := layout.Frame{line = frame.line, tag = tag}
+		kept.first, kept.first_cells = keep(&b, frame.first)
+		kept.rest, kept.rest_cells = keep(&b, frame.rest)
+		kept.tail, kept.tail_cells = keep(&b, frame.tail)
+		fill_cells: int
+		kept.fill, fill_cells = keep(&b, frame.fill)
+		assert(fill_cells <= 1, "editor: fill is wider than one column")
+		d.decor.frames[i], d.decor.styles[tag] = kept, frame.style
+	}
+	return true
+}
+
+clear_decor :: proc(d: ^Document) {
+	_free_decor(&d.decor)
+}
+
+@(private)
+_free_decor :: proc(decor: ^Decor) {
+	delete(decor.swaps)
+	delete(decor.frames)
+	delete(decor.bytes)
+	delete(decor.styles)
+	decor^ = {}
+}
+
+// _decor_for returns what a flow over d as view shows it needs.
+@(private)
+_decor_for :: proc(e: ^Editor, d: ^Document, view: ^View) -> (decor: ^layout.Decor, raw: int) {
+	if d.decor.version != d.version || !e.options.wrap || len(d.decor.styles) == 0 do return nil, 0
+	if d != e.current || view != &d.view do return &d.decor.lines, -1
+	return &d.decor.lines, rope.line_of(d.text, min(view.cursor, rope.length(d.text)))
+}
+
+// _draw_behind draws what the frame of line has behind its text, which ends at
+// column, and returns the column after it.
+@(private)
+_draw_behind :: proc(e: ^Editor, d: ^Document, f: layout.Flow, line, row, text_col, column, max_col: int) -> int {
+	frame := layout.frame_of(f, line)
+	if frame == nil || frame.fill == "" && frame.tail == "" do return column
+	style := d.decor.styles[frame.tag]
+	right := min(text_col + f.width, max_col)
+	column := column
+	tail_at := right - frame.tail_cells
+	if tail_at < column do tail_at = right // no room for it
+	if frame.fill != "" do for column < tail_at do column = _draw_line(e, row, column, frame.fill, style, tail_at)
+	if tail_at < right do column = _draw_line(e, row, tail_at, frame.tail, style, right)
+	return column
+}

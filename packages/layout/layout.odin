@@ -22,6 +22,8 @@ Flow :: struct {
 	tab_width: int,    // 0: glyph.TAB_STOP (8)
 	no_wrap:   bool,   // true: one visual row per logical line
 	hidden:    ^Hidden, // lines without rows; nil: none
+	decor:     ^Decor, // nil: the text is shown as it is
+	raw:       int, // with decor: the line that no swap is for, as it is edited
 }
 
 @(private)
@@ -53,31 +55,28 @@ row_end :: proc(f: Flow, start: int) -> (end: int, last: bool) {
 	line := rope.line_of(f.text, start)
 	stop := rope.line_end(f.text, line)
 	if f.no_wrap do return stop, true
-	limit := _next_segment(f, text_start(f, line), start)
+	limit := min(_next_segment(f, text_start(f, line), start), stop)
+	_, prefix := row_prefix(f, start)
+	width := f.width - prefix
 	r := glyph.Reader{text = f.text}
-	buf: [glyph.SHAPE_BUFFER]u8
-	stop_w := _tab_stop(f)
-	at, column := start, 0
-	word := start // where the word at at starts
-	inked := false // something before at is not blank
-	for at < stop && at < limit {
-		cluster := glyph.at(&r, at)
-		blank := glyph.class(cluster) == .Blank
-		full := column >= f.width
-		column += glyph.shape(cluster, column, &buf, stop_w).cells
-		if column > f.width && at > start {
-			if blank && full {
-				at += len(cluster)
-			} else if !blank && word > start {
-				at = word
+	w := walk_from(f, &r, start)
+	end = start
+	word := start // where the word at end starts
+	inked := false // something before end is not blank
+	for step in walk_next(&w, limit) {
+		if step.column + step.cells > width && step.start > start {
+			if step.blank && step.column >= width {
+				end = step.end
+			} else if !step.blank && word > start {
+				end = word
 			}
 			break
 		}
-		at += len(cluster)
-		inked |= !blank
-		if blank && inked do word = at // indentation stays with what it indents
+		end = step.end
+		inked |= !step.blank
+		if step.blank && inked do word = end // indentation stays with what it indents
 	}
-	return at, at >= stop
+	return end, end >= stop
 }
 
 // row_start returns where the row that shows offset starts. An offset on a
@@ -147,10 +146,22 @@ rows_from :: proc(f: Flow, start, rows: int) -> int {
 	return at
 }
 
-// row_column returns the column of offset inside the row that starts at start.
+// row_column returns the column of offset inside the row that starts at start,
+// with what stands before the row.
 row_column :: proc(f: Flow, start, offset: int) -> int {
+	_, prefix := row_prefix(f, start)
 	_, column := _walk(f, start, offset, max(int))
-	return column
+	return prefix + column
+}
+
+// at_row_column returns the offset of what is at column in the row that starts
+// at start. Left of the text that is its start, and right of it the end of the
+// line, or the last character when the line goes on in the next row.
+at_row_column :: proc(f: Flow, start, column: int) -> int {
+	_, prefix := row_prefix(f, start)
+	end, last := row_end(f, start)
+	at, _ := _walk(f, start, end, max(column - prefix, 0))
+	return at if at < end || last else glyph.prev(f.text, end)
 }
 
 // column returns the column of offset in its line, as if the line did not
@@ -158,7 +169,8 @@ row_column :: proc(f: Flow, start, offset: int) -> int {
 column :: proc(f: Flow, offset: int) -> int {
 	first := text_start(f, rope.line_of(f.text, offset))
 	from := _segment(f, first, max(offset, first))
-	return from - first + row_column(f, from, offset)
+	_, column := _walk(_as_text(f), from, offset, max(int))
+	return from - first + column
 }
 
 // at_column returns the offset in line nearest to column from the left.
@@ -166,24 +178,27 @@ at_column :: proc(f: Flow, line, column: int) -> int {
 	first := text_start(f, line)
 	stop := rope.line_end(f.text, line)
 	from := _segment(f, first, min(first + column, stop))
-	offset, _ := _walk(f, from, stop, column - (from - first))
+	offset, _ := _walk(_as_text(f), from, stop, column - (from - first))
 	return offset
 }
 
+@(private)
+_as_text :: proc(f: Flow) -> Flow {
+	f := f
+	f.decor = nil
+	return f
+}
+
 // _walk steps from start until offset stop or until the cluster that covers
-// column, whichever comes first.
+// column, whichever comes first. What a swap stands for is one step.
 @(private)
 _walk :: proc(f: Flow, start, stop, column: int) -> (at, reached: int) {
 	r := glyph.Reader{text = f.text}
-	buf: [glyph.SHAPE_BUFFER]u8
-	stop_w := _tab_stop(f)
+	w := walk_from(f, &r, start)
 	at = start
-	for at < stop {
-		cluster := glyph.at(&r, at)
-		cells := glyph.shape(cluster, reached, &buf, stop_w).cells
-		if reached + cells > column do break
-		reached += cells
-		at += len(cluster)
+	for step in walk_next(&w, stop) {
+		if step.column + step.cells > column || step.swap != nil && step.end > stop do break
+		at, reached = step.end, w.column
 	}
 	return
 }

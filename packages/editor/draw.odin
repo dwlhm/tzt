@@ -57,11 +57,7 @@ scroll :: proc(e: ^Editor, rows: int) {
 	d.view.top = layout.rows_from(f, layout.row_start(f, d.view.top), rows)
 	row := layout.row_start(f, d.view.cursor)
 	column := layout.row_column(f, row, d.view.cursor)
-	target := layout.rows_from(f, row, rows)
-	end, _ := layout.row_end(f, target)
-	at := target
-	for at < end && layout.row_column(f, target, glyph.next(d.text, at)) <= column do at = glyph.next(d.text, at)
-	move(d, at)
+	move(d, layout.at_row_column(f, layout.rows_from(f, row, rows), column))
 }
 
 // place scrolls so the cursor's row is the given row of the view.
@@ -79,7 +75,7 @@ SIGN_WIDTH :: 1
 // the signs first.
 @(private)
 _gutter_for :: proc(e: ^Editor, d: ^Document, cols: int) -> (signs, label: int) {
-	if e.gutter.width != nil do label = e.gutter.width(d.text)
+	if e.gutter.width != nil && !d.bare do label = e.gutter.width(d.text)
 	if label * 2 >= cols do label = 0
 	if _has_signs(d) && (label + SIGN_WIDTH) * 2 < cols do signs = SIGN_WIDTH
 	return
@@ -95,13 +91,18 @@ _gutter_width_for :: proc(e: ^Editor, d: ^Document, cols: int) -> int {
 @(private)
 _flow_for :: proc(e: ^Editor, d: ^Document, view: ^View, cols: int) -> layout.Flow {
 	_align(d)
+	width := max(cols - _gutter_width_for(e, d, cols), 1)
+	if d.measure > 0 && e.options.wrap do width = min(width, d.measure)
+	decor, raw := _decor_for(e, d, view)
 	return {
 		text      = d.text,
-		width     = max(cols - _gutter_width_for(e, d, cols), 1),
+		width     = width,
 		margin    = d.source.margin,
 		tab_width = e.options.tab_width,
 		no_wrap   = !e.options.wrap,
 		hidden    = &view.hidden.lines if view.hidden != nil else nil,
+		decor     = decor,
+		raw       = raw,
 	}
 }
 
@@ -201,7 +202,6 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	text_col := rect.col + left
 	max_col := rect.col + rect.cols
 	left_col := view.left_col if f.no_wrap else 0
-	tab_stop := f.tab_width if f.tab_width > 0 else glyph.TAB_STOP
 	start := view.top
 	line := rope.line_of(f.text, start)
 	line_text_start := layout.text_start(f, line)
@@ -227,7 +227,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 			}
 		}
 		end, last := layout.row_end(f, start)
-		column := _draw_row(e, &r, view, screen_row, text_col, max_col, start, end, left_col, tab_stop, active_layers[:active_count])
+		column := _draw_row(e, f, &r, d, view, screen_row, text_col, max_col, start, end, left_col, active_layers[:active_count])
 		if is_active && view.cursor >= start && (view.cursor < end || last && view.cursor <= end) {
 			at := layout.column(f, view.cursor) if f.no_wrap else layout.row_column(f, start, view.cursor)
 			e.display.cursor.row = screen_row
@@ -247,6 +247,7 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 		if last && view.hidden != nil && view.hidden.counted {
 			column = max(_draw_hidden(e, f, line, screen_row, text_col, text_col + column, max_col) - text_col, column)
 		}
+		if last && f.decor != nil do column = _draw_behind(e, d, f, line, screen_row, text_col, text_col + column, max_col) - text_col
 		if last && d != nil do _draw_notes(e, d, line, screen_row, text_col + column, max_col)
 		if !last {
 			start = end
@@ -312,9 +313,11 @@ _merge_style :: proc(dst: ^screen.Style, src: screen.Style) {
 @(private)
 _draw_row :: proc(
 	e: ^Editor,
+	f: layout.Flow,
 	r: ^glyph.Reader,
+	d: ^Document, // nil only without decor
 	view: ^View,
-	screen_row, text_col, max_col, start, end, left_col, tab_stop: int,
+	screen_row, text_col, max_col, start, end, left_col: int,
 	layers: []^Span_Layer,
 ) -> (visible_col: int) {
 	indices: [MAX_SPAN_LAYERS]int = ---
@@ -334,12 +337,23 @@ _draw_row :: proc(
 		}
 	}
 	visible_width := max(max_col - text_col, 0)
-	col := 0
-	buf: [glyph.SHAPE_BUFFER]u8
-	for at := start; at < end; {
+	prefix, prefix_cells := layout.row_prefix(f, start)
+	if prefix_cells > 0 {
+		_draw_line(e, screen_row, text_col, prefix, d.decor.styles[layout.frame_of(f, rope.line_of(f.text, start)).tag], max_col)
+		visible_col = min(prefix_cells, visible_width)
+	}
+	w := layout.walk_from(f, r, start)
+	for step in layout.walk_next(&w, end) {
+		at, shape, col := step.start, step.shape, prefix_cells + step.column
 		if col >= left_col + visible_width do break
-		cluster := glyph.at(r, at)
-		shape := glyph.shape(cluster, col, &buf, tab_stop)
+		if step.swap != nil {
+			// Only where rows wrap, so left_col is 0.
+			style := d.decor.styles[step.swap.tag]
+			if step.start < view.selection[1] && step.end > view.selection[0] do _merge_style(&style, e.theme.selection)
+			_draw_line(e, screen_row, text_col + col, step.swap.text, style, max_col)
+			visible_col = min(col + step.cells, visible_width)
+			continue
+		}
 		if col + shape.cells > left_col {
 			style: screen.Style
 			for layer, li in layers {
@@ -363,8 +377,6 @@ _draw_row :: proc(
 			}
 			visible_col = min(col + shape.cells - left_col, visible_width)
 		}
-		col += shape.cells
-		at += len(cluster)
 	}
 	return
 }

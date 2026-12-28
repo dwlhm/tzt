@@ -3,7 +3,6 @@ package editor
 // Binary split layout tree for multi-window panes.
 
 import "tzt:buffer"
-import "tzt:glyph"
 import "tzt:layout"
 import "tzt:rope"
 
@@ -96,15 +95,7 @@ click_at :: proc(e: ^Editor, row, col: int) -> bool {
 		return true
 	}
 
-	// The clusters left of column are the row of a screen that wide. A row has
-	// at least one cluster, even one that reaches over column.
-	left := f
-	left.width = column
-	at, _ := layout.row_end(left, start)
-	if layout.row_column(f, start, at) > column do at = start
-	// The end of a wrapped row is already the start of the next one.
-	if end, last := layout.row_end(f, start); !last && at >= end do at = glyph.prev(d.text, end)
-	move(d, at)
+	move(d, layout.at_row_column(f, start, column))
 	return true
 }
 

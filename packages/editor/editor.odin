@@ -74,6 +74,9 @@ Document :: struct {
 	followed:     bool, // something was opened from it since its text was made
 	notice:       string, // shown in the status line until it is replaced; see set_notice
 	place:        string, // what the document is part of, for the status line; see set_place
+	decor:        Decor, // see set_decor
+	measure:      int, // the most columns a row takes, for text that is read; 0: as many as there are
+	bare:         bool, // no gutter label: its lines are nobody's business
 }
 
 Auto_Complete_Mode :: enum {
@@ -563,6 +566,7 @@ _free_document :: proc(d: ^Document) {
 	delete(d.path)
 	delete(d.notice)
 	delete(d.place)
+	_free_decor(&d.decor)
 	free(d)
 }
 

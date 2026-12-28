@@ -99,8 +99,87 @@ words_stay_whole :: proc(t: ^testing.T) {
 	}
 }
 
+// Swaps and frames at random places: rows still agree, and no row starts inside
+// of a swap.
 @(test)
-rows_agree_on_a_very_long_line ::proc(t: ^testing.T) {
+rows_agree_with_decor :: proc(t: ^testing.T) {
+	pool: rope.Pool
+	rope.pool_init(&pool)
+	defer rope.pool_destroy(&pool)
+	TEXTS := []string{"", "•", "a word", " │ ", "🧑"}
+	CELLS := []int{0, 1, 6, 3, 2}
+	for _ in 0 ..< 300 {
+		bytes: [dynamic]u8
+		defer delete(bytes)
+		for _ in 0 ..< rand.int_max(120) do append(&bytes, rand.choice(PIECES))
+		text := rope.from_bytes(&pool, bytes[:])
+		defer rope.release(&pool, text)
+
+		swaps := make([dynamic]layout.Swap, context.temp_allocator)
+		for at := 0; at < len(bytes); {
+			next := glyph.next(text, at)
+			if rand.int_max(3) == 0 && bytes[at] != '\n' {
+				for rand.int_max(2) == 0 && next < len(bytes) && bytes[next] != '\n' do next = glyph.next(text, next)
+				i := rand.int_max(len(TEXTS))
+				append(&swaps, layout.Swap{start = at, end = next, text = TEXTS[i], cells = CELLS[i]})
+			}
+			at = next
+		}
+		frames := make([dynamic]layout.Frame, context.temp_allocator)
+		for line in 0 ..< rope.line_count(text) do if rand.int_max(2) == 0 {
+			i, j := rand.int_max(len(TEXTS)), rand.int_max(len(TEXTS))
+			append(&frames, layout.Frame{line = line, first = TEXTS[i], first_cells = CELLS[i], rest = TEXTS[j], rest_cells = CELLS[j]})
+		}
+		decor := layout.Decor{swaps[:], frames[:]}
+		f := layout.Flow{text = text, width = 1 + rand.int_max(30), decor = &decor, raw = rand.int_max(4) - 1}
+		expect_rows_agree(t, f)
+		for offset in 0 ..= len(bytes) {
+			start := layout.row_start(f, offset)
+			if rope.line_of(text, start) == f.raw do continue
+			for swap in swaps do testing.expect(t, start <= swap.start || start >= swap.end, "a row starts inside of a swap")
+		}
+	}
+}
+
+@(test)
+decor_moves_the_columns_of_a_row :: proc(t: ^testing.T) {
+	pool: rope.Pool
+	rope.pool_init(&pool)
+	defer rope.pool_destroy(&pool)
+	// Shown as "• bold text" with two columns before every other row.
+	line := "- **bold** text"
+	text := rope.from_bytes(&pool, transmute([]u8)line)
+	defer rope.release(&pool, text)
+	decor := layout.Decor {
+		swaps  = {{start = 0, end = 2, text = "• ", cells = 2}, {start = 2, end = 4}, {start = 8, end = 10}},
+		frames = {{line = 0, rest = "  ", rest_cells = 2}},
+	}
+	f := layout.Flow{text = text, width = 8, decor = &decor, raw = -1}
+	end, last := layout.row_end(f, 0)
+	testing.expect_value(t, line[:end], "- **bold** ")
+	testing.expect(t, !last)
+	testing.expect_value(t, layout.row_column(f, 0, 4), 2)
+	testing.expect_value(t, layout.row_column(f, 0, 3), 2) // inside of what is not shown
+	testing.expect_value(t, layout.row_column(f, end, end), 2)
+	testing.expect_value(t, layout.at_row_column(f, 0, 0), 0)
+	testing.expect_value(t, layout.at_row_column(f, 0, 3), 5)
+	testing.expect_value(t, layout.at_row_column(f, end, 1), end)
+	testing.expect_value(t, layout.at_row_column(f, end, 3), end + 1)
+	testing.expect_value(t, layout.at_row_column(f, end, 50), len(line))
+
+	// Columns of the text do not depend on it, nor does the line that is edited.
+	testing.expect_value(t, layout.column(f, 4), 4)
+	testing.expect_value(t, layout.at_column(f, 0, 4), 4)
+	f.raw = 0
+	testing.expect_value(t, layout.row_column(f, 0, 4), 4)
+
+	// Where it would take more than half of the row, nothing stands before it.
+	f.width = 3
+	testing.expect_value(t, layout.row_column(f, 4, 4), 0)
+}
+
+@(test)
+rows_agree_on_a_very_long_line :: proc(t: ^testing.T) {
 	pool: rope.Pool
 	rope.pool_init(&pool)
 	defer rope.pool_destroy(&pool)
