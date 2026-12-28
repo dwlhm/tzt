@@ -9,6 +9,7 @@ package rope
 // Another thread may read a tree while the owner keeps a reference to it.
 
 import "base:intrinsics"
+import "core:bytes"
 import "core:mem"
 import "core:simd"
 
@@ -171,17 +172,8 @@ replace :: proc(p: ^Pool, n: ^Node, start, end: int, text: []u8) -> ^Node {
 chunk_at :: proc(n: ^Node, offset: int) -> (chunk: []u8, start: int) {
 	if n == nil || offset >= n.bytes do return nil, length(n)
 	assert(offset >= 0, "rope: negative offset")
-	at, node := offset, n
-	for node.height > 0 {
-		in_ := (^Inner)(node)
-		if at < in_.left.bytes {
-			node = in_.left
-		} else {
-			at -= in_.left.bytes
-			node = in_.right
-		}
-	}
-	return _bytes(node), offset - at
+	chunk, start, _ = _leaf_at(n, offset)
+	return
 }
 
 // read copies the text from offset into buf and returns the part it filled.
@@ -218,7 +210,72 @@ line_start :: proc(n: ^Node, line: int) -> int {
 line_of :: proc(n: ^Node, offset: int) -> int {
 	if n == nil do return 0
 	if offset >= n.bytes do return n.newlines
-	at, node, line := offset, n, 0
+	leaf, base, line := _leaf_at(n, offset)
+	return line + _count_newlines(leaf[:offset - base])
+}
+
+// line_end returns the offset of the newline that ends line, or the end of
+// the text for the last line.
+line_end :: proc(n: ^Node, line: int) -> int {
+	if n == nil do return 0
+	return line_start(n, line + 1) - 1 if line < n.newlines else n.bytes
+}
+
+// Line is the bytes [start, end) of one line, without its line break.
+Line :: struct {
+	number, start, end: int,
+}
+
+// line_at returns the line that holds offset. All of it costs one search, unless
+// the line goes on in another leaf.
+line_at :: proc(n: ^Node, offset: int) -> (line: Line) {
+	if n == nil do return
+	if offset >= n.bytes do return {n.newlines, line_start(n, n.newlines), n.bytes}
+	leaf, base, before := _leaf_at(n, offset)
+	head := leaf[:offset - base]
+	line.number = before + _count_newlines(head)
+	if i := bytes.last_index_byte(head, '\n'); i >= 0 do line.start = base + i + 1
+	else if base > 0 do line.start = line_start(n, line.number)
+	line.end = _end_from(n, line.number, offset, leaf[offset - base:])
+	return
+}
+
+// line_numbered returns line number, which there must be.
+line_numbered :: proc(n: ^Node, number: int) -> Line {
+	assert(0 <= number && number < line_count(n), "rope: no such line")
+	start := line_start(n, number)
+	leaf, base := chunk_at(n, start)
+	return {number, start, _end_from(n, number, start, leaf[start - base:])}
+}
+
+// line_after returns the line below line, which must not be the last one.
+line_after :: proc(n: ^Node, line: Line) -> Line {
+	assert(line.end < length(n), "rope: no line after the last one")
+	start := line.end + 1
+	leaf, base := chunk_at(n, start)
+	return {line.number + 1, start, _end_from(n, line.number + 1, start, leaf[start - base:])}
+}
+
+// ends_line tells whether the last byte of the text is a line break.
+ends_line :: proc(n: ^Node) -> bool {
+	if length(n) == 0 do return false
+	leaf, _ := chunk_at(n, n.bytes - 1)
+	return leaf[len(leaf) - 1] == '\n'
+}
+
+// _end_from returns where line number ends. offset is in it, and rest is what its
+// leaf has from there on.
+@(private)
+_end_from :: proc(n: ^Node, number, offset: int, rest: []u8) -> int {
+	i := bytes.index_byte(rest, '\n')
+	return offset + i if i >= 0 else line_end(n, number)
+}
+
+// _leaf_at returns the leaf that holds offset, which must be in the text, and
+// how many bytes and lines are before it.
+@(private)
+_leaf_at :: proc(n: ^Node, offset: int) -> (leaf: []u8, base, line: int) {
+	at, node := offset, n
 	for node.height > 0 {
 		in_ := (^Inner)(node)
 		if at < in_.left.bytes {
@@ -229,14 +286,7 @@ line_of :: proc(n: ^Node, offset: int) -> int {
 			node = in_.right
 		}
 	}
-	return line + _count_newlines(_bytes(node)[:at])
-}
-
-// line_end returns the offset of the newline that ends line, or the end of
-// the text for the last line.
-line_end :: proc(n: ^Node, line: int) -> int {
-	if n == nil do return 0
-	return line_start(n, line + 1) - 1 if line < n.newlines else n.bytes
+	return _bytes(node), offset - at, line
 }
 
 @(private)

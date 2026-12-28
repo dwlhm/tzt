@@ -79,8 +79,10 @@ MENU_LAYER :: "agent-menu"
 @(private)
 _color_menu :: proc(d: ^editor.Document, menu: ^Menu) {
 	spans := make([dynamic]editor.Span, context.temp_allocator)
-	for line, i in menu.lines do if line.style != {} {
-		append(&spans, editor.Span{rope.line_start(d.text, i), rope.line_end(d.text, i), line.style})
+	at := rope.line_numbered(d.text, 0)
+	for line, i in menu.lines {
+		if i > 0 do at = rope.line_after(d.text, at)
+		if line.style != {} do append(&spans, editor.Span{at.start, at.end, line.style})
 	}
 	editor.set_spans(d, MENU_LAYER, d.version, spans[:])
 }

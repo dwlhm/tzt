@@ -137,7 +137,8 @@ Hook :: struct {
 	on_write:  proc(e: ^Editor, data: rawptr, paths: []string),
 	on_close:  proc(e: ^Editor, data: rawptr, d: ^Document),
 	// Before a pane draws d, with d.view as that pane shows it. It runs in
-	// every frame, so it must be fast; changes to d.view are dropped.
+	// every frame, so it must be fast; changes to d.view are dropped. The rows
+	// are known by then, so the text, its decor and what is hidden must stay.
 	on_view:   proc(e: ^Editor, data: rawptr, d: ^Document),
 	// Before a frame that shows d for the first time or with another d.look,
 	// which is the new one already. This is the time to make its decor again.

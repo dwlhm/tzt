@@ -67,13 +67,12 @@ figure_of :: proc(f: Flow, line: int) -> ^Figure {
 // It differs from row_start in a figure: each of its lines has a share of the
 // rows, so that a cursor that goes through the lines goes through the figure.
 cursor_row :: proc(f: Flow, offset: int) -> int {
-	line := rope.line_of(f.text, offset)
-	figure := figure_of(f, line)
+	line := rope.line_at(f.text, offset)
+	figure := figure_of(f, line.number)
 	if figure == nil do return row_start(f, offset)
-	first, last := _share(figure, line)
-	start := rope.line_start(f.text, line)
-	row := min(first + offset - start, last)
-	if offset > start && offset >= glyph.prev(f.text, rope.line_end(f.text, line)) do row = last
+	first, last := _share(figure, line.number)
+	row := min(first + offset - line.start, last)
+	if offset > line.start && offset >= glyph.prev(f.text, line.end) do row = last
 	return figure.start + row
 }
 
@@ -107,16 +106,14 @@ frame_of :: proc(f: Flow, line: int) -> ^Frame {
 	return &f.decor.frames[i] if found else nil
 }
 
-// row_prefix returns what stands before the row that starts at start. In a flow
-// too narrow for it there is none.
-row_prefix :: proc(f: Flow, start: int) -> (text: string, cells: int) {
-	if f.decor == nil do return
-	line := rope.line_of(f.text, start)
-	frame := frame_of(f, line)
+// row_prefix returns what stands before a row of line, and the frame that it is
+// of. In a flow too narrow for it there is none.
+row_prefix :: proc(f: Flow, line: int, is_first: bool) -> (text: string, cells: int, frame: ^Frame) {
+	frame = frame_of(f, line)
 	if frame == nil do return
 	text, cells = frame.rest, frame.rest_cells
-	if start == text_start(f, line) do text, cells = frame.first, frame.first_cells
-	if cells * 2 > f.width do return "", 0
+	if is_first do text, cells = frame.first, frame.first_cells
+	if cells * 2 > f.width do return "", 0, frame
 	return
 }
 
@@ -140,9 +137,10 @@ Step :: struct {
 	blank:      bool,
 }
 
-walk_from :: proc(f: Flow, reader: ^glyph.Reader, start: int) -> (w: Walk) {
+// walk_from goes from start on, which is in line.
+walk_from :: proc(f: Flow, reader: ^glyph.Reader, line, start: int) -> (w: Walk) {
 	w.reader, w.at, w.tab_stop = reader, start, _tab_stop(f)
-	if f.decor == nil || len(f.decor.swaps) == 0 || rope.line_of(f.text, start) == f.raw do return
+	if f.decor == nil || len(f.decor.swaps) == 0 || line == f.raw do return
 	lo, hi := 0, len(f.decor.swaps)
 	for lo < hi {
 		mid := lo + (hi - lo) / 2

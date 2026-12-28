@@ -71,6 +71,13 @@ _draw_hint :: proc(e: ^Editor, row: int) {
 _measure_line :: proc(text: string, columns: int) -> (cells, end: int) {
 	buf: [glyph.SHAPE_BUFFER]u8
 	for end < len(text) {
+		// Most text is this, and decor is measured with every key.
+		if ' ' <= text[end] && text[end] <= '~' && (end + 1 == len(text) || text[end + 1] < utf8.RUNE_SELF) {
+			if cells == columns do return
+			cells += 1
+			end += 1
+			continue
+		}
 		size := glyph.first_size(text[end:])
 		shape := glyph.shape(transmute([]u8)text[end:end + size], cells, &buf)
 		if cells + shape.cells > columns do return

@@ -35,9 +35,15 @@ expect_lines :: proc(t: ^testing.T, root: ^rope.Node, want: []u8) {
 		testing.expect_value(t, rope.line_end(root, line), i)
 		testing.expect_value(t, rope.line_of(root, start), line)
 		testing.expect_value(t, rope.line_of(root, i), line)
+		wanted := rope.Line{line, start, i}
+		for offset in ([]int{start, (start + i) / 2, i}) do testing.expect_value(t, rope.line_at(root, offset), wanted)
+		testing.expect_value(t, rope.line_numbered(root, line), wanted)
+		if i < len(want) do testing.expect_value(t, rope.line_after(root, wanted).start, i + 1)
+		if line > 0 do testing.expect_value(t, rope.line_after(root, rope.line_numbered(root, line - 1)), wanted)
 		line, start = line + 1, i + 1
 	}
 	testing.expect_value(t, rope.line_count(root), line)
+	testing.expect_value(t, rope.ends_line(root), len(want) > 0 && want[len(want) - 1] == '\n')
 }
 
 // Every random edit is mirrored in a plain array, and old roots must keep

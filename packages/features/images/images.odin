@@ -258,9 +258,8 @@ _look_alone :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	defer markup.pieces_free(&pieces)
 	text := string(rope.read(d.text, 0, make([]u8, rope.length(d.text), context.temp_allocator)))
 	markup.refresh(&pieces, text, markup.look_of(e, d, ""))
-	whole := markup.whole_make()
-	markup.add_pieces(&whole, pieces[:])
-	markup.show_whole(d, &whole)
+	whole: markup.Whole
+	markup.show_whole(d, &whole, pieces[:])
 }
 
 @(private)

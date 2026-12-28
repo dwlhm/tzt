@@ -14,7 +14,13 @@ import "tzt:rope"
 MAX_BYTES :: 64 * 1024
 
 Markdown :: struct {
-	files: map[u64][dynamic]markup.Piece, // by the id of the document
+	files: map[u64]File, // by the id of the document
+}
+
+@(private)
+File :: struct {
+	pieces: [dynamic]markup.Piece,
+	whole:  markup.Whole,
 }
 
 add :: proc(e: ^editor.Editor) -> ^Markdown {
@@ -24,7 +30,7 @@ add :: proc(e: ^editor.Editor) -> ^Markdown {
 }
 
 remove :: proc(m: ^Markdown) {
-	for _, &pieces in m.files do markup.pieces_free(&pieces)
+	for _, &file in m.files do markup.pieces_free(&file.pieces)
 	delete(m.files)
 	free(m)
 }
@@ -50,13 +56,11 @@ _show :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 		return
 	}
 	if d.look == {} do return // it was not drawn yet; then _look_anew comes
-	pieces := m.files[d.id]
+	file := m.files[d.id]
 	text := string(rope.read(d.text, 0, make([]u8, rope.length(d.text), context.temp_allocator)))
-	markup.refresh(&pieces, text, markup.look_of(e, d, filepath.dir(d.path)))
-	m.files[d.id] = pieces
-	whole := markup.whole_make()
-	markup.add_pieces(&whole, pieces[:])
-	markup.show_whole(d, &whole)
+	markup.refresh(&file.pieces, text, markup.look_of(e, d, filepath.dir(d.path)))
+	markup.show_whole(d, &file.whole, file.pieces[:])
+	m.files[d.id] = file
 }
 
 @(private)
@@ -68,8 +72,8 @@ _look_anew :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 @(private)
 _forget :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	m := (^Markdown)(data)
-	pieces, ok := m.files[d.id]
+	file, ok := m.files[d.id]
 	if !ok do return
-	markup.pieces_free(&pieces)
+	markup.pieces_free(&file.pieces)
 	delete_key(&m.files, d.id)
 }

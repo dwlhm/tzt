@@ -61,6 +61,7 @@ Page :: struct {
 	parts:   [dynamic]Passage,
 	version: u64, // of the text that the starts are for
 	dirty:   int, // what is before this is shown as it should be
+	whole:   markup.Whole,
 }
 
 @(private)
@@ -123,7 +124,7 @@ _show_page :: proc(t: ^Talk, d: ^editor.Document) {
 	page := &t.area.page
 	_follow_edits(page, d)
 	look := markup.look_of(t.a.e, d, t.cwd, INDENT)
-	whole := markup.whole_make()
+	pieces := make([][]markup.Piece, len(page.parts), context.temp_allocator)
 	for &part, i in page.parts {
 		end := _part_end(page, d, i)
 		if end >= page.dirty {
@@ -138,10 +139,10 @@ _show_page :: proc(t: ^Talk, d: ^editor.Document) {
 			}
 			markup.refresh(&part.pieces, text, look, render, &part)
 		}
-		markup.add_pieces(&whole, part.pieces[:])
+		pieces[i] = part.pieces[:]
 	}
 	page.dirty = max(int)
-	markup.show_whole(d, &whole)
+	markup.show_whole(d, &page.whole, ..pieces)
 
 	// The last part may still grow, and is read while it does.
 	for &part, i in page.parts do if !part.folded && i + 1 < len(page.parts) {

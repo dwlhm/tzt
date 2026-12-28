@@ -269,6 +269,9 @@ tokenize_spec :: proc(
 	n := len(text)
 	i := 0
 	iters := 0
+	known: Word_Filter
+	_add_words(&known, spec.keywords)
+	_add_words(&known, spec.types)
 	for i < n {
 		iters += 1
 		if cancelled != nil && (iters & 255) == 0 && sync.atomic_load(cancelled) do return
@@ -348,7 +351,7 @@ tokenize_spec :: proc(
 			start := i
 			i += 1
 			for i < n && _is_ident_cont(text[i]) do i += 1
-			if style, ok := _classify_word(text, i, string(text[start:i]), spec, theme); ok {
+			if style, ok := _classify_word(text, i, string(text[start:i]), spec, &known, theme); ok {
 				append(out, editor.Span{start, i, style})
 			}
 			continue
@@ -667,10 +670,33 @@ _is_sorted :: proc(list: string) -> bool {
 	return true
 }
 
+// Word_Filter tells at once that most words are in no list: a bit for the length
+// is set where the first and the last byte lead to. What it lets through may
+// still be in none.
 @(private)
-_classify_word :: proc(text: []u8, after: int, word: string, spec: ^Lang_Spec, theme: editor.Theme) -> (editor.Style, bool) {
-	if _has_word(spec.keywords, word) do return theme.keyword, true
-	if _has_word(spec.types, word) do return theme.type_name, true
+Word_Filter :: [128]u32
+
+@(private)
+_filter_bit :: proc(word: string) -> (index: int, bit: u32) {
+	return (int(word[0]) + 31 * int(word[len(word) - 1])) % len(Word_Filter), 1 << uint(min(len(word), 31))
+}
+
+@(private)
+_add_words :: proc(filter: ^Word_Filter, list: string) {
+	rest := list
+	for word in strings.split_iterator(&rest, " ") {
+		if word == "" do continue
+		index, bit := _filter_bit(word)
+		filter[index] |= bit
+	}
+}
+
+@(private)
+_classify_word :: proc(text: []u8, after: int, word: string, spec: ^Lang_Spec, known: ^Word_Filter, theme: editor.Theme) -> (editor.Style, bool) {
+	if index, bit := _filter_bit(word); known[index] & bit != 0 {
+		if _has_word(spec.keywords, word) do return theme.keyword, true
+		if _has_word(spec.types, word) do return theme.type_name, true
+	}
 	j := after
 	for j < len(text) && (text[j] == ' ' || text[j] == '\t') do j += 1
 	if j < len(text) && text[j] == '(' do return theme.function, true

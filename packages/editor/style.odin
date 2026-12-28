@@ -219,6 +219,30 @@ set_spans :: proc(d: ^Document, layer: string, version: u64, spans: []Span) -> b
 	return true
 }
 
+// change_spans is set_spans after an edit that made [from, old_to) of the text
+// that layer is for into [from, new_to). It is given the spans of that part; those
+// before it stay, and those behind it move along. All must be in order.
+change_spans :: proc(d: ^Document, layer: string, version: u64, from, old_to, new_to: int, spans: []Span) -> bool {
+	if d == nil || version != d.version do return false
+	for &existing in d.layers {
+		if existing.name != layer do continue
+		by_start :: proc(span: Span, at: int) -> slice.Ordering {
+			return .Less if span.start < at else .Greater
+		}
+		first, _ := slice.binary_search_by(existing.spans[:], from, by_start)
+		old_end, _ := slice.binary_search_by(existing.spans[:], old_to, by_start)
+		_make_room(&existing.spans, first, old_end, len(spans))
+		copy(existing.spans[first:], spans)
+		if new_to != old_to do for &span in existing.spans[first + len(spans):] {
+			span.start += new_to - old_to
+			span.end += new_to - old_to
+		}
+		existing.version = version
+		return true
+	}
+	return false
+}
+
 // clear_spans removes layer from d and frees its storage.
 clear_spans :: proc(d: ^Document, layer: string) {
 	if d == nil do return

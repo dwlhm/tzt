@@ -143,9 +143,10 @@ _draw_split_node :: proc(e: ^Editor, node: ^Split_Node) {
 }
 
 // _reveal moves view.top as little as needed to show the cursor's row, and
-// centres it after a jump.
+// centres it after a jump. It returns where that row starts, and the first of
+// the rows from view.top on, which are those that it came by.
 @(private)
-_reveal :: proc(f: layout.Flow, view: ^View, height: int) {
+_reveal :: proc(f: layout.Flow, r: ^glyph.Reader, view: ^View, height: int) -> (row: int, seen: []layout.Row) {
 	cursor := min(view.cursor, rope.length(f.text))
 	if f.no_wrap {
 		cur_col := layout.column(f, cursor)
@@ -157,9 +158,10 @@ _reveal :: proc(f: layout.Flow, view: ^View, height: int) {
 	} else {
 		view.left_col = 0
 	}
-	row := layout.cursor_row(f, cursor)
-	view.top = layout.row_start(f, min(view.top, rope.length(f.text)))
-	at := view.top
+	row = layout.cursor_row(f, cursor)
+	top := layout.row_of(f, r, min(view.top, rope.length(f.text)))
+	view.top = top.start
+	at := top.start
 	// A visual row never spans more than one layout segment plus line margin.
 	// Hidden lines take bytes but no rows, so with them bytes say nothing.
 	max_row_bytes := layout.SEGMENT + layout.MARGIN_MAX + 1
@@ -173,27 +175,29 @@ _reveal :: proc(f: layout.Flow, view: ^View, height: int) {
 		return
 	}
 	if hides || row - at <= 2 * height * max_row_bytes {
+		rows := make([dynamic]layout.Row, 0, 2 * height, context.temp_allocator)
+		append(&rows, top)
 		for distance in 0 ..< 2 * height {
-			if at == row {
-				view.top = layout.rows_from(f, view.top, max(distance - height + 1, 0))
+			if rows[distance].start == row {
+				seen = rows[max(distance - height + 1, 0):]
+				view.top = seen[0].start
 				return
 			}
-			at = layout.rows_from(f, at, 1)
+			append(&rows, layout.row_next(f, r, rows[distance]) or_break)
 		}
 	}
 	view.top = layout.rows_from(f, row, -height / 2)
+	return
 }
 
 @(private)
 _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: int, is_active: bool, d: ^Document) {
 	height := rect.rows
 	if height <= 0 do return
-	_reveal(f, view, height)
-	if d != nil do _fire_view(e, d, view^)
-	cursor_pos := min(view.cursor, rope.length(f.text))
-	cursor_line := rope.line_of(f.text, cursor_pos)
-	cursor_start := layout.cursor_row(f, cursor_pos)
 	r := glyph.Reader{text = f.text}
+	cursor_start, seen := _reveal(f, &r, view, height)
+	if d != nil do _fire_view(e, d, view^)
+	cursor_line := rope.line_of(f.text, min(view.cursor, rope.length(f.text)))
 
 	active_layers: [MAX_SPAN_LAYERS]^Span_Layer
 	active_count := 0
@@ -209,43 +213,42 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 	text_col := rect.col + left
 	max_col := rect.col + rect.cols
 	left_col := view.left_col if f.no_wrap else 0
-	start := view.top
-	line := rope.line_of(f.text, start)
-	line_text_start := layout.text_start(f, line)
 	signs, label := 0, 0
 	if d != nil do signs, label = _gutter_for(e, d, rect.cols)
 	cursor_line_seen := false
+	row: layout.Row
 	for row_idx in 0 ..< height {
+		if row_idx < len(seen) do row = seen[row_idx]
+		else if row_idx == 0 do row = layout.row_at(f, &r, view.top)
+		else do row = layout.row_next(f, &r, row) or_break
 		screen_row := rect.row + row_idx
-		figure := layout.figure_of(f, line)
-		if figure != nil do line, line_text_start = figure.first, figure.start
+		figure, line, start, end, last := row.figure, row.line.number, row.start, row.end, row.last
 		at_cursor := is_active && cursor_line >= line && cursor_line <= (figure.last if figure != nil else line)
 		if at_cursor {
 			if !cursor_line_seen do e.cursor_rows[0] = screen_row
 			cursor_line_seen = true
 			e.cursor_rows[1] = screen_row
 		}
-		if label > 0 && start == line_text_start {
+		if label > 0 && start == row.first {
 			buf: [32]u8
 			text := e.gutter.label(e, line, line - layout.lines_between(f, cursor_line, line), buf[:])
 			_draw_line(e, screen_row, rect.col + signs, text, e.theme.gutter_current if at_cursor else e.theme.gutter, text_col)
 		}
-		if signs > 0 && start == line_text_start {
+		if signs > 0 && start == row.first {
 			if sign, ok := sign_at(d, line); ok {
 				bytes, size := utf8.encode_rune(sign.char)
 				screen.put(&e.display, screen_row, rect.col, string(bytes[:size]), 1, sign.style)
 			}
 		}
-		end, last := layout.row_end(f, start)
 		column: int
 		if figure != nil {
 			column = _draw_figure(e, d, view, figure, start, screen_row, text_col, max_col) - text_col
-			if last do line = figure.last
+			line = figure.last // what is behind it is about that one
 		} else {
-			column = _draw_row(e, f, &r, d, view, screen_row, text_col, max_col, start, end, left_col, active_layers[:active_count])
+			column = _draw_row(e, f, &r, d, view, row, screen_row, text_col, max_col, left_col, active_layers[:active_count])
 		}
 		if is_active && start == cursor_start {
-			at := layout.column(f, view.cursor) if f.no_wrap else layout.row_column(f, start, view.cursor)
+			at := layout.column(f, view.cursor) if f.no_wrap else layout.column_in(f, row, view.cursor)
 			e.display.cursor.row = screen_row
 			e.display.cursor.column = min(text_col + max(at - left_col, 0), max_col - 1)
 		}
@@ -265,21 +268,6 @@ _draw_text :: proc(e: ^Editor, f: layout.Flow, view: ^View, rect: Rect, left: in
 			column = max(_draw_hidden(e, f, line, screen_row, text_col, text_col + column, max_col) - text_col, column)
 		}
 		if last && d != nil do _draw_notes(e, d, line, screen_row, text_col + column, max_col)
-		if !last {
-			start = end
-		} else {
-			below := layout.lines_from(f, line, 1)
-			if below <= line do break
-			follows := below == line + 1
-			line = below
-			if f.margin == nil && follows {
-				start = end + 1
-				line_text_start = start
-			} else {
-				line_text_start = layout.text_start(f, line)
-				start = line_text_start
-			}
-		}
 	}
 }
 
@@ -333,7 +321,8 @@ _draw_row :: proc(
 	r: ^glyph.Reader,
 	d: ^Document, // nil only without decor
 	view: ^View,
-	screen_row, text_col, max_col, start, end, left_col: int,
+	row: layout.Row,
+	screen_row, text_col, max_col, left_col: int,
 	layers: []^Span_Layer,
 ) -> (visible_col: int) {
 	indices: [MAX_SPAN_LAYERS]int = ---
@@ -343,7 +332,7 @@ _draw_row :: proc(
 			lo, hi := 0, len(spans)
 			for lo < hi {
 				mid := lo + (hi - lo) / 2
-				if spans[mid].end <= start {
+				if spans[mid].end <= row.start {
 					lo = mid + 1
 				} else {
 					hi = mid
@@ -353,18 +342,18 @@ _draw_row :: proc(
 		}
 	}
 	visible_width := max(max_col - text_col, 0)
-	prefix, prefix_cells := layout.row_prefix(f, start)
+	prefix, prefix_cells, frame := layout.row_prefix(f, row.line.number, row.start == row.first)
 	if prefix_cells > 0 {
-		_draw_line(e, screen_row, text_col, prefix, d.decor.styles[layout.frame_of(f, rope.line_of(f.text, start)).tag], max_col)
+		_draw_line(e, screen_row, text_col, prefix, d.decor.kept.looks[frame.tag].style, max_col)
 		visible_col = min(prefix_cells, visible_width)
 	}
-	w := layout.walk_from(f, r, start)
-	for step in layout.walk_next(&w, end) {
+	w := layout.walk_from(f, r, row.line.number, row.start)
+	for step in layout.walk_next(&w, row.end) {
 		at, shape, col := step.start, step.shape, prefix_cells + step.column
 		if col >= left_col + visible_width do break
 		if step.swap != nil {
 			// Only where rows wrap, so left_col is 0.
-			style := d.decor.styles[step.swap.tag]
+			style := d.decor.kept.swap_styles[step.swap.tag]
 			if step.start < view.selection[1] && step.end > view.selection[0] do _merge_style(&style, e.theme.selection)
 			_draw_line(e, screen_row, text_col + col, step.swap.text, style, max_col)
 			visible_col = min(col + step.cells, visible_width)

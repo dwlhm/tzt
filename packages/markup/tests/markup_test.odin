@@ -15,6 +15,7 @@ import "tzt:testkit"
 Stage :: struct {
 	using kit: testkit.Kit,
 	pieces:    [dynamic]markup.Piece,
+	whole:     markup.Whole,
 }
 
 @(private)
@@ -32,9 +33,44 @@ show :: proc(s: ^Stage, text: string, columns := 40, indent := "", rows := 40) {
 again :: proc(s: ^Stage, indent := "") {
 	d := s.e.current
 	markup.refresh(&s.pieces, testkit.text(s), markup.look_of(&s.e, d, "", indent))
-	whole := markup.whole_make()
-	markup.add_pieces(&whole, s.pieces[:])
-	markup.show_whole(d, &whole)
+	markup.show_whole(d, &s.whole, s.pieces[:])
+}
+
+// expect_like_new checks that changing the decor of d gave the same as making
+// all of it anew. cut is where a second part starts, if there is one.
+@(private = "file")
+expect_like_new :: proc(t: ^testing.T, s: ^Stage, round: int, cut := 0) {
+	d := s.e.current
+	changed, layers := d.decor, d.layers
+	d.decor, d.layers = {}, {}
+	defer {
+		editor.clear_decor(d)
+		for len(d.layers) > 0 do editor.clear_spans(d, d.layers[0].name)
+		delete(d.layers)
+		d.decor, d.layers = changed, layers
+	}
+	above, fresh: [dynamic]markup.Piece
+	defer markup.pieces_free(&above)
+	defer markup.pieces_free(&fresh)
+	markup.refresh(&above, testkit.text(s)[:cut], markup.look_of(&s.e, d, ""))
+	markup.refresh(&fresh, testkit.text(s)[cut:], markup.look_of(&s.e, d, ""))
+	whole: markup.Whole
+	markup.show_whole(d, &whole, above[:], fresh[:])
+	same :: proc(a, b: $T/[]$E) -> bool {
+		if len(a) != len(b) do return false
+		for item, i in a do if item != b[i] do return false
+		return true
+	}
+	testing.expectf(t, same(changed.swaps, d.decor.swaps), "round %d: swaps differ", round)
+	testing.expectf(t, same(changed.frames, d.decor.frames), "round %d: frames differ", round)
+	testing.expectf(t, same(changed.figures, d.decor.figures), "round %d: figures differ", round)
+	testing.expectf(t, same(changed.kept.swap_styles[:], d.decor.kept.swap_styles[:]), "round %d: styles differ", round)
+	testing.expectf(t, same(changed.kept.looks[:], d.decor.kept.looks[:]), "round %d: looks differ", round)
+	testing.expectf(t, changed.kept.used == d.decor.kept.used, "round %d: %d bytes used, not %d", round, changed.kept.used, d.decor.kept.used)
+	for runs, i in d.decor.kept.runs do testing.expectf(t, same(changed.kept.runs[i], runs), "round %d: runs differ", round)
+	for layer in layers do if layer.version == d.version && layer.name == d.layers[0].name {
+		testing.expectf(t, same(layer.spans[:], d.layers[0].spans[:]), "round %d: spans differ", round)
+	}
 }
 
 @(private)
@@ -160,6 +196,7 @@ random_edits :: proc(t: ^testing.T) {
 			testing.expectf(t, same, "round %d: piece %d differs", round, i)
 		}
 		markup.pieces_free(&fresh)
+		expect_like_new(t, &s, round)
 		for swap in d.decor.swaps {
 			line := strings.count(testkit.text(&s)[swap.start:swap.end], "\n")
 			testing.expect(t, line == 0, "a swap goes over the end of a line")
@@ -167,6 +204,66 @@ random_edits :: proc(t: ^testing.T) {
 		if round % 10 == 0 do editor.draw(&s.e)
 		free_all(context.temp_allocator)
 	}
+}
+
+// Two parts are taken apart on their own, as those of a conversation are. When
+// what is between them was deleted, the second starts inside a line.
+@(test)
+parts_can_meet_inside_a_line :: proc(t: ^testing.T) {
+	PARTS := []string{
+		"\n", "\n\n", "> ", "- ", "# ", "word ", "**a** ", "```\n", "| a | b |\n|---|---|\n",
+		"\n```mermaid\ngraph TD\nA --> B\n```", "```mermaid\ngraph TD\nA --> B\n```\n",
+	}
+	s: Stage
+	show(&s, "")
+	defer stop(&s)
+	above: [dynamic]markup.Piece
+	defer markup.pieces_free(&above)
+	cut := 0
+	for round in 0 ..< 1500 {
+		size := len(testkit.text(&s))
+		start := rand.int_max(size + 1)
+		// Often right where they meet.
+		if rand.int_max(3) == 0 do start = clamp(cut + rand.int_max(5) - 2, 0, size)
+		end := min(size, start + rand.int_max(12)) if rand.int_max(2) == 0 else start
+		if size > 600 do start, end = 0, size / 2
+		text := rand.choice(PARTS)
+		editor.insert(&s.e, start, end, text)
+		if cut >= end && cut > start do cut += len(text) - (end - start)
+		else if cut > start do cut = start + len(text)
+		if round % 50 == 0 do cut = rand.int_max(len(testkit.text(&s)) + 1)
+
+		d := s.e.current
+		look := markup.look_of(&s.e, d, "")
+		markup.refresh(&above, testkit.text(&s)[:cut], look)
+		markup.refresh(&s.pieces, testkit.text(&s)[cut:], look)
+		markup.show_whole(d, &s.whole, above[:], s.pieces[:])
+		expect_like_new(t, &s, round, cut)
+		if round % 10 == 0 do editor.draw(&s.e)
+		free_all(context.temp_allocator)
+	}
+}
+
+// What did not change is not worked out again: that takes time, and a picture
+// would be read again.
+@(test)
+the_piece_before_an_edit_is_kept :: proc(t: ^testing.T) {
+	s: Stage
+	show(&s, "```odin\nx := 1\n```\n\nwords")
+	defer stop(&s)
+	calls := 0
+	look := markup.look_of(&s.e, s.e.current, "")
+	look.highlight = {proc(data: rawptr, _: string, _: []u8, _: ^[dynamic]editor.Span) {(^int)(data)^ += 1}, &calls}
+	pieces: [dynamic]markup.Piece
+	defer markup.pieces_free(&pieces)
+	markup.refresh(&pieces, "```odin\nx := 1\n```\n\nwords\n\nmore", look)
+	testing.expect_value(t, calls, 1)
+	for text in ([]string{"```odin\nx := 1\n```\n\nwords!\n\nmore", "```odin\nx := 1\n```\n\nwords!\n\nmore of it", "```odin\nx := 1\n```\n\nmore of it"}) {
+		markup.refresh(&pieces, text, look)
+		testing.expect_value(t, calls, 1)
+	}
+	markup.refresh(&pieces, "```odin\nx := 2\n```\n\nmore of it", look)
+	testing.expect_value(t, calls, 2)
 }
 
 @(test)

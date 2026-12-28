@@ -22,7 +22,7 @@ SCROLL_BYTES :: 20
 @(private)
 _scroll :: proc(s: ^Screen, changes: int) -> bool {
 	scroll := _find_scroll(s, changes)
-	if scroll.shift == 0 || _cells_saved(s, scroll) <= SCROLL_BYTES do return false
+	if scroll.shift == 0 || !_is_worth_it(s, scroll) do return false
 
 	distance := abs(scroll.shift)
 	append(&s.out, "\x1b[")
@@ -95,19 +95,37 @@ _find_scroll :: proc(s: ^Screen, changes: int) -> (best: Scroll) {
 // _row_hash hashes one row of cells for O(1) shift candidate filtering.
 @(private)
 _row_hash :: proc(row: []Cell) -> u64 {
-	h: u64 = 14695981039346656037
+	PRIME :: 1099511628211
 	bytes := mem.slice_to_bytes(row)
 	words := mem.slice_data_cast([]u64, bytes)
-	for w in words do h = (h ~ w) * 1099511628211
-	for i := len(words) * 8; i < len(bytes); i += 1 do h = (h ~ u64(bytes[i])) * 1099511628211
+	// Each multiplication waits for the one before it, so four go side by side.
+	lanes := [4]u64{14695981039346656037, 14695981039346656039, 14695981039346656041, 14695981039346656043}
+	i := 0
+	for ; i + 4 <= len(words); i += 4 {
+		lanes[0] = (lanes[0] ~ words[i]) * PRIME
+		lanes[1] = (lanes[1] ~ words[i + 1]) * PRIME
+		lanes[2] = (lanes[2] ~ words[i + 2]) * PRIME
+		lanes[3] = (lanes[3] ~ words[i + 3]) * PRIME
+	}
+	h := lanes[0]
+	for lane in lanes[1:] do h = (h ~ lane) * PRIME
+	for w in words[i:] do h = (h ~ w) * PRIME
+	for b in bytes[len(words) * size_of(u64):] do h = (h ~ u64(b)) * PRIME
 	return h
 }
 
-// _cells_saved counts how many fewer cells differ after the scroll.
+// _is_worth_it tells whether more than SCROLL_BYTES cells fewer differ after the
+// scroll. Rows that it puts in place can only add to that, so they are counted
+// last, and only as far as it takes.
 @(private)
-_cells_saved :: proc(s: ^Screen, scroll: Scroll) -> (saved: int) {
+_is_worth_it :: proc(s: ^Screen, scroll: Scroll) -> bool {
 	blank := _blank({})
-	for row in scroll.top ..= scroll.bottom {
+	in_place :: proc(s: ^Screen, scroll: Scroll, row: int) -> bool {
+		from := row + scroll.shift
+		return from >= scroll.top && from <= scroll.bottom && s.next_hash[row] == s.shown_hash[from] && _same_row(s, row, from)
+	}
+	saved := 0
+	for row in scroll.top ..= scroll.bottom do if !in_place(s, scroll, row) {
 		from := row + scroll.shift
 		exposed := from < scroll.top || from > scroll.bottom
 		for column in 0 ..< s.columns {
@@ -116,7 +134,14 @@ _cells_saved :: proc(s: ^Screen, scroll: Scroll) -> (saved: int) {
 			saved += int(s.next[at] != s.shown[at]) - int(s.next[at] != moved)
 		}
 	}
-	return
+	for row in scroll.top ..= scroll.bottom do if s.changed[row] && in_place(s, scroll, row) {
+		for column in 0 ..< s.columns {
+			at := row * s.columns + column
+			saved += int(s.next[at] != s.shown[at])
+		}
+		if saved > SCROLL_BYTES do return true
+	}
+	return saved > SCROLL_BYTES
 }
 
 @(private)

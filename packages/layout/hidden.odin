@@ -130,9 +130,8 @@ near_line :: proc(f: Flow, line: int) -> int {
 // lines_from returns the shown line that is count shown lines below (or,
 // negative, above) line, or the last one there is.
 lines_from :: proc(f: Flow, line, count: int) -> int {
-	last := last_line(f.text)
-	if hidden_len(f.hidden) == 0 do return clamp(line + count, 0, last)
-	shown := last + 1 - hidden_count(f.hidden)
+	if hidden_len(f.hidden) == 0 do return clamp(line + count, 0, last_line(f.text))
+	shown := last_line(f.text) + 1 - hidden_count(f.hidden)
 	from := _shown_before(f.hidden, near_line(f, line))
 	return _shown_line(f.hidden, clamp(from + count, 0, shown - 1))
 }

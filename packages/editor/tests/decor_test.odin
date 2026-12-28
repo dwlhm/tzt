@@ -29,6 +29,26 @@ begin :: proc(t: ^testing.T, k: ^testkit.Kit, columns: int) -> ^editor.Document 
 }
 
 @(test)
+decor_is_as_wide_as_it_looks :: proc(t: ^testing.T) {
+	for wanted in ([]struct {
+		text:  string,
+		cells: int,
+	}{{"", 0}, {"a", 1}, {"a ~", 3}, {"ae\u0301b", 3}, {"漢a", 3}, {"a漢", 3}, {"── x", 4}, {"a\x01", 3}, {"👍🏽!", 3}}) {
+		testing.expectf(t, editor.cells_of(wanted.text) == wanted.cells, "%q: %d", wanted.text, editor.cells_of(wanted.text))
+	}
+
+	// As many bytes with the same end, but not the same width.
+	k: testkit.Kit
+	testkit.start(&k, 24, 40)
+	defer testkit.stop(&k)
+	testkit.put(&k, "12345678")
+	d := k.e.current
+	testing.expect(t, editor.set_decor(d, d.version, {{0, 1, "漢a", {}}, {1, 2, "bcda", {}}, {2, 3, "漢a", {}}, {3, 4, "", {}}}, {}))
+	for cells, i in ([]int{3, 4, 3, 0}) do testing.expect_value(t, d.decor.swaps[i].cells, cells)
+	testing.expect_value(t, d.decor.swaps[2].text, "漢a")
+}
+
+@(test)
 decor_is_drawn_and_the_text_stays :: proc(t: ^testing.T) {
 	k: testkit.Kit
 	d := begin(t, &k, 20)

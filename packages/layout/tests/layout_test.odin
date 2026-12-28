@@ -200,7 +200,12 @@ rows_agree_with_figures :: proc(t: ^testing.T) {
 				testing.expect(t, layout.cursor_row(f, at) <= row, "it is below the row that was asked for")
 			}
 		}
+		r := glyph.Reader{text = text}
 		for start, i in starts {
+			// Going on from a row gives the same as asking for the next one.
+			if next, more := layout.row_next(f, &r, layout.row_at(f, &r, start)); more {
+				testing.expect_value(t, next, layout.row_at(f, &r, next.start))
+			}
 			testing.expect_value(t, layout.row_start(f, start), start)
 			above, ok := layout.row_above(f, start)
 			testing.expect(t, ok == (i > 0) && above == starts[max(i - 1, 0)])

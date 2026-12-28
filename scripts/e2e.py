@@ -106,6 +106,35 @@ def given_back(t):
             and b"\x1b[<u" in t.raw and b"\x1b[?2004l" in t.raw)
 
 
+# An agent that has much to choose from and to tell, and answers until it is ended.
+AGENT = r'''
+import json, sys, threading, time
+def send(message): sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n"); sys.stdout.flush()
+def tell(session, what, **more): send({"method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": what, **more}}})
+def say(session, text, who="agent"): tell(session, who + "_message_chunk", content={"type": "text", "text": text})
+def choice(id, names): return {"id": id, "name": id.title(), "category": id, "type": "select", "currentValue": names[0], "options": [{"value": n, "name": n} for n in names]}
+SETTINGS = {"configOptions": [choice("model", ["Large"] + [f"Model {i}" for i in range(199)]), choice("mode", ["Ask", "Plan"])]}
+PART = "Some **words** with `code` and a [link](x.md).\n\n- one\n- two\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n```python\nx = 1\n```\n\n"
+def answer(session):
+    while True: say(session, "more **words** come\n"); time.sleep(0.004)
+count = 0
+for line in sys.stdin:
+    m = json.loads(line); id, params = m.get("id"), m.get("params") or {}
+    result, session = {}, params.get("sessionId")
+    match m.get("method"):
+        case "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}}}, "authMethods": []}
+        case "session/new": count += 1; session = f"new{count}"; result = {"sessionId": session, **SETTINGS}
+        case "session/list": result = {"sessions": [{"sessionId": f"s{i}", "cwd": params["cwd"], "title": f"Talk {i}", "updatedAt": f"2020-01-01T00:{(199 - i) // 60:02}:{(199 - i) % 60:02}Z"} for i in range(200)]}
+        case "session/load":
+            for i in range(20): say(session, f"question {i}", "user"); say(session, PART * 20)
+            result = SETTINGS
+        case "session/prompt": threading.Thread(target=answer, args=(session,), daemon=True).start(); continue
+        case _:
+            if id is None: continue
+    send({"id": id, "result": result})
+    if m["method"] in ("session/new", "session/load"): tell(session, "available_commands_update", availableCommands=[{"name": f"command{i}", "description": f"does {i}"} for i in range(200)])
+'''
+
 with tempfile.TemporaryDirectory() as name:
     dir = pathlib.Path(name).resolve()
     env = {
@@ -246,12 +275,17 @@ with tempfile.TemporaryDirectory() as name:
     # Keys: from write() to the end of the frame that answers it.
     t = Terminal([str(source)], rows=50, columns=160, env=env)
     t.settle(0.3)
-    def measure(what, keys):
+    def measure(what, keys, shows={}):
+        """shows: what the frame has that answers a key, where others come too.
+        Without pauses, as a processor that rested is slow at first."""
         took = []
         for key in keys:
-            start = time.perf_counter()
+            start, sent = time.perf_counter(), len(t.raw)
             t.send(key)
-            if not t.frame(1.0):
+            answered = t.frame(1.0)
+            while answered and shows.get(key, b"") not in t.raw[sent:]:
+                answered = t.frame(1.0)
+            if not answered:
                 break
             took.append((time.perf_counter() - start) * 1000)
         took.sort()
@@ -326,6 +360,40 @@ with tempfile.TemporaryDirectory() as name:
     t.send("$"); t.settle(); t.send("i"); t.settle()
     measure("typing in a 10 MB line", list("hello world ") * 20)
     t.send("\x1b"); t.settle(); t.send(":q!\r"); t.end()
+
+    # Conversations with an agent that has much of everything.
+    (work / "agent.py").write_text(AGENT)
+    with_agent = dir / "with-agent"
+    with_agent.write_text(f"agent demo {sys.executable} {work / 'agent.py'}\n")
+    t = Terminal([str(source)], rows=50, columns=160, env={**env, "TZT_CONFIG": str(with_agent)}, cwd=work)
+    t.settle(0.3)
+    t.send(":agent-resume demo old\r"); t.settle(1.0)
+    shown = "\n".join(t.screen())
+    check("┌───┬───┐" in shown and "Large · Ask" in shown, "an earlier conversation is told again, with a form")
+    t.send("i"); t.frame(); t.settle()
+    measure("typing below a long conversation", list("the *quick* fox ") * 40)
+    t.send("\x1b"); t.settle()
+    measure("moving up in a long conversation", ["k"] * 300)
+    t.send(":agent-new\r"); t.settle(0.5)
+    t.send("i"); t.settle()
+    measure("choosing among 200 commands of an agent", ["/", "c", "7", "\x7f", "\x7f", "\x7f"] * 40)
+    t.send("/"); t.settle()
+    check("/command199" in "\n".join(t.screen()) or "/command0" in "\n".join(t.screen()), "and they are offered")
+    t.send("\x7f"); t.settle(); t.send("\x1b"); t.settle()
+    t.send(f":e {source}\r"); t.settle()
+    settings, conversations, escape = "\x07m", "\x07l", "\x1b[27u"
+    shows = {settings: b"Model 1", conversations: b"Talk 1", escape: b"comment"}
+    measure("opening and leaving 200 settings", [settings, escape] * 250, shows)
+    measure("opening and leaving a list of 200 conversations", [conversations, escape] * 250, shows)
+    t.send(conversations); t.settle()
+    measure("moving down in the list", ["j"] * 150)
+    t.send(escape); t.settle()
+    t.send(":agent demo#2\r"); t.settle(); t.send("Gogo on\x1b"); t.settle(); t.send(":w\r"); t.settle(0.005)
+    t.send(f":e {source}\r"); t.frame(); t.send("o"); t.frame()
+    measure("typing while an agent answers", list("öüä") * 100, {key: key.encode() for key in "öüä"})
+    check("1 answering" in "\n".join(t.screen()), "which it still does")
+    t.send("\x1b"); t.settle(0.03); t.send(":q!\r")
+    check(t.end() == 0, "leaving ends the agents")
 
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)
