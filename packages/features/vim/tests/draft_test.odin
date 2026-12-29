@@ -128,6 +128,63 @@ a_readout_can_be_read :: proc(t: ^testing.T) {
 	testing.expect(t, strings.has_prefix(testkit.text(&k), "two\n"), testkit.text(&k))
 }
 
+// Pasted over a selection, a register leaves as much in a Draft as in any other
+// text, also when all of the Draft was selected.
+@(test)
+pasting_over_a_draft_leaves_no_line_behind :: proc(t: ^testing.T) {
+	paste :: proc(t: ^testing.T, above, draft, copy, keys: string) -> string {
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		editor.new_scratch(&k.e, "from", {}, nil, transmute([]u8)string("L1 x\nL2\n"))
+		testkit.press(&k, copy)
+		whole := strings.concatenate({above, draft}, context.temp_allocator)
+		d := editor.new_scratch(&k.e, "part", {}, nil, transmute([]u8)whole, draft = len(above))
+		editor.move(d, len(above))
+		testkit.press(&k, keys)
+		after := testkit.text(&k)
+		testing.expectf(t, strings.has_prefix(after, above) && d.draft == len(above), "%q in %q: %q", keys, draft, after)
+		testkit.press(&k, "u")
+		testing.expectf(t, testkit.text(&k) == whole, "%q in %q is not one step: %q", keys, draft, testkit.text(&k))
+		return after[len(above):]
+	}
+	for copy in ([]string{"yy", "yj", "yiw"}) {
+		for draft in ([]string{"mine\n", "mine", "a\nb\n", "a\nb", "\n"}) {
+			for keys in ([]string{"Vp", "VGp", "GVp", "V3p", "vp", "vGp", "v$p"}) {
+				plain, part := paste(t, "", draft, copy, keys), paste(t, ABOVE, draft, copy, keys)
+				testing.expectf(t, part == plain, "%s, %q in %q: %q, elsewhere %q", copy, keys, draft, part, plain)
+			}
+		}
+	}
+	// What was replaced is not kept, so the dot pastes the same again.
+	testing.expect_value(t, paste(t, ABOVE, "a\nb\nc\n", "yy", "jVp"), "a\nL1 x\nc\n")
+	{
+		k: testkit.Kit
+		testkit.start(&k)
+		defer testkit.stop(&k)
+		testkit.put(&k, "a\nb\nc\nd\n")
+		testkit.press(&k, "yyjVpj.")
+		testing.expect_value(t, testkit.text(&k), "a\na\na\nd\n")
+	}
+	testing.expect_value(t, paste(t, ABOVE, "mine\n", "yy", "Vp"), "L1 x\n")
+	testing.expect_value(t, paste(t, ABOVE, "mine", "yy", "Vp"), "L1 x")
+}
+
+// There is nothing to put there, so what is selected stays.
+@(test)
+an_empty_register_replaces_nothing :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	testkit.put(&k, "one\ntwo\n")
+	for keys in ([]string{"\"qVp", "V\"qp", "v\"qp"}) {
+		testkit.press(&k, keys)
+		testing.expectf(t, testkit.text(&k) == "one\ntwo\n", "%q: %q", keys, testkit.text(&k))
+		testing.expectf(t, k.e.message.error && k.e.mode == editor.NORMAL, "%q: %q", keys, k.e.message.text)
+		testkit.press(&k, "\e")
+	}
+}
+
 // The keys that come after a refused one were text for it. They must not act as
 // commands, whoever presses them.
 @(test)

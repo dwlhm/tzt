@@ -126,6 +126,25 @@ one two\nthree four\n	$wx	one two\nhree four\n	8
 one two\n\nthree\n	Gbbx	one wo\n\nthree\n	4
 one two\nthree\n	wwde	one two\n\n	8
 one two\n	yyVp	one two\n	0
+a\nb\nc\n	yyGVp	a\nb\na\n	4
+a\nb\nc\n	yyjVp	a\na\nc\n	2
+a\nb\nc\n	yyVGp	a\n	0
+a\nb\nc\n	yyV2p	a\na\nb\nc\n	0
+a\nb\nc\n	yjGVp	a\nb\na\nb\n	4
+  one\nb\nc\n	yyjVp	  one\n  one\nc\n	8
+one two\nb\nc\n	yiwjVp	one two\none\nc\n	8
+one two\nb\nc\n	yiwGVp	one two\nb\none\n	10
+one two\nb\nc\n	yiwVGp	one\n	0
+one two\nb\nc\n	yiwjV2p	one two\none\none\nc\n	8
+one two\n  b\nc\n	yyjwviwp	one two\n  \none two\n\nc\n	11
+one two\nb c d\n	yyjwviwp	one two\nb \none two\n d\n	11
+one two\nb c d\n	yyjwv2p	one two\nb \none two\none two\n d\n	11
+one two\nb c d\n	yyjvp	one two\n\none two\n c d\n	9
+one two\nb\n	yiwwviw3p	one oneoneone\nb\n	12
+one\ntwo\nthree\n	lvjyGVp	one\ntwo\nne\ntw\n	8
+one\ntwo\nthree\n	lvjyGvp	one\ntwo\ntne\ntwree\n	9
+one\ntwo\nthree\n	lvjyjviwp	one\nne\ntw\nthree\n	4
+a\nb\nc\n	yyvGp	\na\n\n	1
 abcdef\nabcdef\nabcdef\n	llGx	abcdef\nabcdef\nabdef\n	16
 abcdef\nabcdef\nabcdef\n	jlllggx	abcef\nabcdef\nabcdef\n	3
 abcdef\nabcdef\nabcdef\n	lljddx	abcdef\nabdef\n	9

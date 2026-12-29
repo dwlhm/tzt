@@ -163,18 +163,7 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act, c: rune) 
 		editor.move(d, start)
 	case .Paste:
 		if _waits_for_clipboard(e, v, act) do break
-		// The selection is replaced; what it held is not kept.
-		reg_name := v.reg_name
-		register, linewise := rope.retain(v.register), v.linewise
-		buffer.group_begin(&d.buffer)
-		v.reg_name = 0
-		v.operator = 'd'
-		_operate(e, v, t, start, end, kind)
-		rope.release(v.pool, v.register)
-		v.register, v.linewise, v.reg_name = register, linewise, reg_name
-		now := text_of(e)
-		_paste(e, v, &now, false)
-		buffer.group_end(&d.buffer)
+		_paste_over(e, v, t, start, end, kind)
 	case:
 		_shared_action(e, v, act, _count(v))
 	}

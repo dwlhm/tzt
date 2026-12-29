@@ -117,10 +117,13 @@ _append_text :: proc(v: ^Vim, to: ^^rope.Node, more: ^rope.Node) {
 	to^ = longer
 }
 
+// _to_paste returns the text of the register that was named, as often as the
+// count says. The caller releases it; nil, which is said, when there is none.
+// With lines it is whole lines in any case.
 @(private)
-_paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
+_to_paste :: proc(e: ^editor.Editor, v: ^Vim, lines := false) -> (pasted: ^rope.Node, linewise: bool) {
 	src := v.register
-	linewise := v.linewise
+	linewise = v.linewise
 	if v.reg_name >= 'a' && v.reg_name <= 'z' {
 		r := v.registers[v.reg_name - 'a']
 		src, linewise = r.node, r.linewise
@@ -134,10 +137,7 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 		editor.fail(e, "Nothing to paste")
 		return
 	}
-	d := e.current
-	text := d.text
-	pasted: ^rope.Node
-	defer rope.release(v.pool, pasted)
+	linewise ||= lines
 	newline := rope.from_bytes(v.pool, {'\n'})
 	defer rope.release(v.pool, newline)
 	ends_line := rope.line_of(src, rope.length(src) - 1) < rope.line_of(src, rope.length(src))
@@ -145,6 +145,59 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 		_append_text(v, &pasted, src)
 		if linewise && !ends_line do _append_text(v, &pasted, newline)
 	}
+	return
+}
+
+// _paste_over puts the register in the place of what is selected, which is not
+// kept. It is one edit: with the selection gone first, the text around it would
+// decide where the register goes.
+@(private)
+_paste_over :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Kind) {
+	d := e.current
+	text := d.text
+	_set_mode(e, v, .Normal)
+	pasted, linewise := _to_paste(e, v, lines = kind == .Linewise)
+	if pasted == nil do return
+	defer rope.release(v.pool, pasted)
+	from, to := start, end
+	if kind == .Linewise {
+		first, last := line_of(t, start), _fold_end(e, t, line_of(t, end))
+		from, to = rope.line_start(text, first), rope.line_start(text, last + 1)
+		// A last line without a break stays one.
+		if to == rope.length(text) && rope.line_end(text, last) == to do _cut_end(v, &pasted)
+	} else if linewise {
+		// Lines get lines of their own, also in the middle of one.
+		with_break := rope.from_bytes(v.pool, {'\n'})
+		_append_text(v, &with_break, pasted)
+		rope.release(v.pool, pasted)
+		pasted = with_break
+	}
+	single := rope.line_count(pasted) == 1
+	if !editor.change(e, from, to, pasted, from) do return
+	if linewise {
+		now := text_of(e)
+		line := line_of(&now, from) + (0 if kind == .Linewise else 1)
+		editor.move(d, first_nonblank(&now, min(line, layout.last_line(d.text))))
+	} else if single {
+		editor.move(d, glyph.prev(d.text, from + rope.length(pasted)))
+	}
+}
+
+// _cut_end takes the line break off the end of text.
+@(private)
+_cut_end :: proc(v: ^Vim, text: ^^rope.Node) {
+	shorter := rope.slice(v.pool, text^, 0, rope.length(text^) - 1)
+	rope.release(v.pool, text^)
+	text^ = shorter
+}
+
+@(private)
+_paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
+	pasted, linewise := _to_paste(e, v)
+	if pasted == nil do return
+	defer rope.release(v.pool, pasted)
+	d := e.current
+	text := d.text
 	if !linewise {
 		line := line_of(t, d.view.cursor)
 		at := d.view.cursor
@@ -158,12 +211,11 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 	at := rope.line_start(text, line)
 	if below && at == rope.length(text) && at > 0 && rope.line_end(text, line - 1) == at || rope.length(text) == 0 && below {
 		// After a last line without a break: the break moves to the front.
-		with_break := rope.retain(newline)
+		with_break := rope.from_bytes(v.pool, {'\n'})
 		_append_text(v, &with_break, pasted)
-		trimmed := rope.slice(v.pool, with_break, 0, rope.length(with_break) - 1)
-		rope.release(v.pool, with_break)
+		_cut_end(v, &with_break)
 		rope.release(v.pool, pasted)
-		pasted = trimmed
+		pasted = with_break
 	}
 	if !editor.change(e, at, at, pasted, at) do return
 	now := text_of(e)

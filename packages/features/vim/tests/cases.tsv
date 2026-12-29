@@ -127,6 +127,25 @@ one two\nthree four\n	$wx
 one two\n\nthree\n	Gbbx
 one two\nthree\n	wwde
 one two\n	yyVp
+a\nb\nc\n	yyGVp
+a\nb\nc\n	yyjVp
+a\nb\nc\n	yyVGp
+a\nb\nc\n	yyV2p
+a\nb\nc\n	yjGVp
+  one\nb\nc\n	yyjVp
+one two\nb\nc\n	yiwjVp
+one two\nb\nc\n	yiwGVp
+one two\nb\nc\n	yiwVGp
+one two\nb\nc\n	yiwjV2p
+one two\n  b\nc\n	yyjwviwp
+one two\nb c d\n	yyjwviwp
+one two\nb c d\n	yyjwv2p
+one two\nb c d\n	yyjvp
+one two\nb\n	yiwwviw3p
+one\ntwo\nthree\n	lvjyGVp
+one\ntwo\nthree\n	lvjyGvp
+one\ntwo\nthree\n	lvjyjviwp
+a\nb\nc\n	yyvGp
 abcdef\nabcdef\nabcdef\n	llGx
 abcdef\nabcdef\nabcdef\n	jlllggx
 abcdef\nabcdef\nabcdef\n	lljddx
