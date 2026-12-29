@@ -136,9 +136,11 @@ a_file_saved_by_replacing_it_is_no_step :: proc(t: ^testing.T) {
 	dir := begin(t, &k, "dir-replace")
 	defer testkit.discard(dir)
 	defer testkit.stop(&k)
+	// Made beside the directory: a slow machine could list it before the rename.
+	beside := fmt.tprintf("%s.new", dir)
 	for i in 0 ..< 3 {
-		testkit.write(t, dir, ".tmp", fmt.tprint(i))
-		rename(dir, ".tmp", "b")
+		testkit.write(t, "", beside[1:], fmt.tprint(i))
+		testing.expect_value(t, posix.rename(fmt.ctprint(beside), fmt.ctprintf("%s/b", dir)), 0)
 		pass(&k)
 	}
 	testing.expect_value(t, shown(&k), "a b c")
