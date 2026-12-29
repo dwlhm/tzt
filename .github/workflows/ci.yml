@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_call: # a release runs the same checks
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
+
+jobs:
+  test:
+    name: Laws and tests
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ github.token }}
+      - name: Laws
+        run: nix develop -c python3 scripts/laws.py
+      - name: The laws can fail
+        run: nix develop -c python3 scripts/laws.py --prove
+      - name: Tests
+        run: nix develop -c ./test.sh
+      - name: Keep the logs of a failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: test-logs
+          path: build/*.log
+          if-no-files-found: ignore
+
+  program:
+    name: Program in a terminal
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ github.token }}
+      - name: Package
+        run: nix develop -c scripts/package.sh dev
+      # These machines are shared, so time is told here and judged by check.sh.
+      - name: End to end
+        run: nix develop -c python3 scripts/e2e.py build/release/tzt-dev-macos-arm64/tzt --any-speed

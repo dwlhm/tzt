@@ -8,7 +8,10 @@ import "tzt:features/all"
 import "tzt:host"
 import "tzt:picture"
 
-USAGE :: "usage: tzt [file or directory]"
+USAGE :: "usage: tzt [file or directory]\n       tzt --version"
+
+// The git tag is the version; scripts/package.sh passes it on for a release.
+VERSION :: #config(TZT_VERSION, "dev")
 
 main :: proc() {
 	ignore := posix.sigaction_t{sa_handler = auto_cast posix.SIG_IGN}
@@ -17,6 +20,10 @@ main :: proc() {
 	if len(os.args) > 2 || len(os.args) == 2 && (os.args[1] == "--help" || os.args[1] == "-h") {
 		fmt.eprintln(USAGE)
 		os.exit(0 if len(os.args) == 2 else 2)
+	}
+	if len(os.args) == 2 && os.args[1] == "--version" {
+		fmt.println("tzt", VERSION)
+		return
 	}
 	e: editor.Editor
 	if !editor.init(&e) {

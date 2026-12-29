@@ -2,7 +2,10 @@
 """Drives the real binary through a real terminal device and checks what it
 writes, what it leaves behind, and how long a key takes.
 
-usage: e2e.py <tzt binary> [--slow]
+usage: e2e.py <tzt binary> [--slow | --any-speed]
+
+--any-speed is for machines that others use too: what takes longer than its
+budget is told and does not fail. A key without an answer still does.
 """
 import base64, fcntl, os, pathlib, pty, re, select, signal, statistics, struct, subprocess, sys, tempfile, termios, time, unicodedata, zlib
 
@@ -19,6 +22,13 @@ def check(ok, what):
     print("ok   " if ok else "FAIL ", what)
     if not ok:
         failures.append(what)
+
+
+def check_time(took, budget, what):
+    if "--any-speed" in sys.argv and budget <= took < float("inf"):
+        print("slow ", what)
+    else:
+        check(took < budget, what)
 
 
 class Terminal:
@@ -266,6 +276,8 @@ with tempfile.TemporaryDirectory() as name:
 
     piped = subprocess.run([BINARY], stdin=subprocess.DEVNULL, capture_output=True)
     check(piped.returncode == 1 and b"needs a terminal" in piped.stderr, "without a terminal it says so")
+    about = subprocess.run([BINARY, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
+    check(about.returncode == 0 and re.fullmatch(r"tzt (dev|v\d\S*)\n", about.stdout), "but which version it is")
 
     # Startup: from the new process to a frame with the file's text in it.
     starts, spawns = [], []
@@ -278,7 +290,7 @@ with tempfile.TemporaryDirectory() as name:
         spawns.append((t.spawned - t.started) * 1000)
         t.send(":q!\r"); t.end(); os.close(t.slave); os.close(t.master)
     typical = statistics.median(starts)
-    check(typical < STARTUP_MS, f"startup to the file on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS}); spawning took {statistics.median(spawns):.1f}")
+    check_time(typical, STARTUP_MS, f"startup to the file on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS}); spawning took {statistics.median(spawns):.1f}")
 
     # The same with a session that comes back by itself: two panes and more behind.
     desk = dir / "desk"
@@ -305,7 +317,7 @@ with tempfile.TemporaryDirectory() as name:
         t.settle(0.05)
         t.send(":q!\r"); t.end(); os.close(t.slave); os.close(t.master)
     typical = statistics.median(starts)
-    check(typical < STARTUP_MS, f"startup to a session on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS})")
+    check_time(typical, STARTUP_MS, f"startup to a session on screen: median {typical:.1f} ms, worst {max(starts):.1f} (budget {STARTUP_MS})")
 
     # Keys: from write() to the end of the frame that answers it.
     t = Terminal([str(source)], rows=50, columns=160, env=env)
@@ -325,7 +337,7 @@ with tempfile.TemporaryDirectory() as name:
             took.append((time.perf_counter() - start) * 1000)
         took.sort()
         p99 = took[int(len(took) * 0.99)] if len(took) == len(keys) else float("inf")
-        check(p99 < KEY_P99_MS, f"{what}: median {statistics.median(took or [0]):.2f} ms, p99 {p99:.2f} (budget {KEY_P99_MS}), {len(took)}/{len(keys)} answered")
+        check_time(p99, KEY_P99_MS, f"{what}: median {statistics.median(took or [0]):.2f} ms, p99 {p99:.2f} (budget {KEY_P99_MS}), {len(took)}/{len(keys)} answered")
     measure("moving down", ["j"] * 1000)
     measure("half pages", ["\x04"] * 300)
     t.send("i"); t.frame()

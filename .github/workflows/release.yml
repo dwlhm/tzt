@@ -1,0 +1,63 @@
+name: Release
+
+# A tag v* publishes. Started by hand it only builds, to try this out.
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: Check
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: Build
+    needs: check
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          github_access_token: ${{ github.token }}
+      - name: Package
+        run: nix develop -c scripts/package.sh "$VERSION"
+        env:
+          VERSION: ${{ github.ref_type == 'tag' && github.ref_name || 'dev' }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release
+          path: |
+            build/release/*.tar.gz
+            build/release/SHA256SUMS.txt
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # the notes need the commits and the tag before
+      - uses: actions/download-artifact@v8
+        with:
+          name: release
+          path: dist
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          (cd dist && sha256sum -c SHA256SUMS.txt)
+          scripts/release_notes.sh "$TAG" >notes.md
+          case $TAG in *-*) kind=--prerelease ;; *) kind=--latest ;; esac
+          gh release create "$TAG" dist/* --verify-tag --title "tzt $TAG" --notes-file notes.md "$kind"
