@@ -60,7 +60,7 @@ a_document_is_loaded_behind_the_scenes :: proc(t: ^testing.T) {
 	editor.load_document(&k.e, path, &heard, loaded) // twice at once is one document
 	testing.expect(t, !k.e.hold.active, "nothing waits for it")
 	testkit.press(&k, "")
-	expect_loads(t, &heard, editor.Load.Loaded, editor.Load.Loaded)
+	expect_loads(t, &heard, editor.Load.Loaded, editor.Load.Open)
 	testing.expect_value(t, len(k.e.documents), 2)
 	testing.expect_value(t, heard.d, editor.find_document(&k.e, path))
 	testing.expect_value(t, heard.d, editor.document_of_id(&k.e, heard.d.id))
@@ -68,7 +68,7 @@ a_document_is_loaded_behind_the_scenes :: proc(t: ^testing.T) {
 	testing.expect_value(t, k.e.message.text, "")
 
 	editor.load_document(&k.e, path, &heard, loaded)
-	expect_loads(t, &heard, editor.Load.Loaded) // it is open: known at once
+	expect_loads(t, &heard, editor.Load.Open) // known at once
 
 	editor.load_document(&k.e, fmt.tprintf("%s/none", dir), &heard, loaded)
 	editor.load_document(&k.e, "/dev/null", &heard, loaded)

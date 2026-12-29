@@ -21,7 +21,7 @@ Session :: struct {
 	auto:     bool,
 	named:    bool, // tzt was started with a name to open
 	restored: bool, // what is open came from the saved session
-	busy:     bool, // it is being brought back
+	restore:  ^Restore, // not nil: it is being brought back
 }
 
 @(private)
@@ -32,8 +32,7 @@ Restore :: struct {
 	found:      Found,
 	saved:      Saved,
 	problem:    string,
-	documents:  []u64, // the id for each file of saved; 0: not open
-	ours:       []bool, // it was not open before
+	opened:     []Opened, // for each file of saved
 	loading:    int, // the file being loaded for the rest, once the panes are there
 	waiting:    int, // loads that the panes need
 	missing:    int,
@@ -44,9 +43,17 @@ Restore :: struct {
 }
 
 @(private)
+Opened :: struct {
+	document: u64, // its id; 0: not open
+	ours:     bool, // it was not open before
+	closed:   bool, // the person closed it meanwhile, so it stays closed
+}
+
+@(private)
 Load_One :: struct {
 	r:    ^Restore,
 	file: int,
+	next: proc(r: ^Restore), // goes on once it is loaded
 }
 
 add :: proc(e: ^editor.Editor) -> ^Session {
@@ -66,6 +73,11 @@ add :: proc(e: ^editor.Editor) -> ^Session {
 			editor.fail(e, "session-auto: on or off")
 		}
 	}})
+	editor.add_hook(e, {data = s, on_close = proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
+		r := (^Session)(data).restore
+		if r == nil do return
+		for &file, i in r.opened do if r.saved.files[i].path == d.path do file.closed = true
+	}})
 	return s
 }
 
@@ -83,7 +95,7 @@ begin :: proc(s: ^Session, named: bool) {
 // leave saves the session at the end of the program. It returns what went
 // wrong, or "".
 leave :: proc(s: ^Session) -> string {
-	if s.busy do return "" // half of it is open; what is saved is better
+	if s.restore != nil do return "" // half of it is open; what is saved is better
 	saved := _capture(s.e)
 	defer _free_saved(&saved)
 	if len(saved.files) == 0 do return ""
@@ -110,7 +122,7 @@ leave :: proc(s: ^Session) -> string {
 
 @(private)
 _restore :: proc(s: ^Session, auto: bool) {
-	if s.busy {
+	if s.restore != nil {
 		editor.fail(s.e, "The session is still being opened")
 		return
 	}
@@ -121,7 +133,7 @@ _restore :: proc(s: ^Session, auto: bool) {
 	}
 	r := new(Restore)
 	r.s, r.directory, r.auto = s, directory, auto
-	s.busy = true
+	s.restore = r
 	r.ticket = editor.hold(s.e, &r.cancelled)
 	if !auto do editor.say(s.e, "Opening the session (Esc cancels)")
 	jobs.start(&s.e.jobs, r, proc(data: rawptr) {
@@ -132,12 +144,11 @@ _restore :: proc(s: ^Session, auto: bool) {
 
 @(private)
 _end :: proc(r: ^Restore) {
-	r.s.busy = false
+	r.s.restore = nil
 	_free_saved(&r.saved)
 	delete(r.problem)
 	delete(r.directory)
-	delete(r.documents)
-	delete(r.ours)
+	delete(r.opened)
 	delete(r.first_miss)
 	delete(r.reason)
 	free(r)
@@ -155,15 +166,14 @@ _read_done :: proc(data: rawptr) {
 		_end(r)
 		return
 	}
-	r.documents = make([]u64, len(r.saved.files))
-	r.ours = make([]bool, len(r.saved.files))
+	r.opened = make([]Opened, len(r.saved.files))
 	// The files in view come first and together, the screen waits for them. One
 	// more is counted until all are asked for, as an open one answers at once.
 	r.waiting = 1
 	for _, i in r.saved.files {
 		if !_in_panes(&r.saved, i) do continue
 		r.waiting += 1
-		_load(r, i, _pane_loaded)
+		_load(r, i, _pane_arrived)
 	}
 	_pane_arrived(r)
 }
@@ -175,30 +185,36 @@ _in_panes :: proc(saved: ^Saved, file: int) -> bool {
 }
 
 @(private)
-_load :: proc(r: ^Restore, file: int, done: editor.Load_Done) {
+_load :: proc(r: ^Restore, file: int, next: proc(r: ^Restore)) {
 	one := new(Load_One)
-	one^ = {r, file}
-	path := r.saved.files[file].path
-	r.ours[file] = editor.find_document(r.s.e, path) == nil
-	editor.load_document(r.s.e, path, one, done)
+	one^ = {r, file, next}
+	editor.load_document(r.s.e, r.saved.files[file].path, one, proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document, result: editor.Load, message: string) {
+		one := (^Load_One)(data)
+		defer free(one)
+		_note_loaded(one.r, one.file, d, result, message)
+		one.next(one.r)
+	})
 }
 
-// _loaded notes how a load ended.
+// _note_loaded notes how a load ended.
 @(private)
-_loaded :: proc(e: ^editor.Editor, one: ^Load_One, d: ^editor.Document, message: string) -> ^Restore {
-	r, file := one.r, one.file
-	free(one)
+_note_loaded :: proc(r: ^Restore, file: int, d: ^editor.Document, result: editor.Load, message: string) {
 	if d == nil {
 		if r.missing == 0 {
 			r.first_miss = strings.clone(filepath.base(r.saved.files[file].path))
 			r.reason = strings.clone(message)
 		}
 		r.missing += 1
-		return r
+		return
 	}
-	r.documents[file] = d.id
-	if r.ours[file] do _go(d, r.saved.files[file].at)
-	return r
+	opened := &r.opened[file]
+	opened.ours = result == .Loaded
+	if opened.ours && opened.closed {
+		editor.close_document(r.s.e, d)
+		return
+	}
+	opened.document = d.id
+	if opened.ours do _go(d, r.saved.files[file].at)
 }
 
 // _go moves to where the text was looked at, or as near as it still has.
@@ -210,11 +226,6 @@ _go :: proc(d: ^editor.Document, at: Place) {
 	offset := glyph.floor(d.text, min(start + at.column, rope.line_end(d.text, line)))
 	editor.move(d, max(offset, layout.text_start({text = d.text, width = 1, margin = d.source.margin}, line)))
 	d.view.top = rope.line_start(d.text, min(at.top, last))
-}
-
-@(private)
-_pane_loaded :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document, _: editor.Load, message: string) {
-	_pane_arrived(_loaded(e, (^Load_One)(data), d, message))
 }
 
 @(private)
@@ -241,9 +252,9 @@ _pane_arrived :: proc(r: ^Restore) {
 @(private)
 _take_back :: proc(r: ^Restore) {
 	e := r.s.e
-	for id, i in r.documents {
-		if id == 0 || !r.ours[i] do continue
-		d := editor.document_of_id(e, id)
+	for file in r.opened {
+		if file.document == 0 || !file.ours do continue
+		d := editor.document_of_id(e, file.document)
 		if d == nil || editor.modified(d) || _is_shown(e.root_pane, d) do continue
 		editor.close_document(e, d)
 	}
@@ -260,7 +271,7 @@ _is_shown :: proc(node: ^editor.Split_Node, d: ^editor.Document) -> bool {
 _is_there :: proc(r: ^Restore, index: int) -> bool {
 	node := r.saved.nodes[index]
 	if node.split do return _is_there(r, index + 1) || _is_there(r, node.second)
-	return r.documents[node.file] != 0
+	return r.opened[node.file].document != 0
 }
 
 // _build makes leaf look like the saved node. A pane whose file is gone leaves
@@ -284,7 +295,7 @@ _build :: proc(r: ^Restore, index: int, leaf: ^editor.Split_Node, active: ^^edit
 		}
 		return
 	}
-	d := editor.document_of_id(e, r.documents[node.file])
+	d := editor.document_of_id(e, r.opened[node.file].document)
 	if d == nil do return // closed since, which only a hook could do
 	editor.focus_pane(e, leaf)
 	editor.show(e, d)
@@ -297,8 +308,8 @@ _build :: proc(r: ^Restore, index: int, leaf: ^editor.Split_Node, active: ^^edit
 @(private)
 _load_next :: proc(r: ^Restore) {
 	for r.loading += 1; r.loading < len(r.saved.files); r.loading += 1 {
-		if _in_panes(&r.saved, r.loading) do continue
-		_load(r, r.loading, _rest_loaded)
+		if _in_panes(&r.saved, r.loading) || r.opened[r.loading].closed do continue
+		_load(r, r.loading, _load_next)
 		return
 	}
 	e, count := r.s.e, len(r.saved.files)
@@ -313,9 +324,4 @@ _load_next :: proc(r: ^Restore) {
 		else do editor.fail(e, "Session: %s and %d more of %d are left out: %s", r.first_miss, more, count, why)
 	}
 	_end(r)
-}
-
-@(private)
-_rest_loaded :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document, _: editor.Load, message: string) {
-	_load_next(_loaded(e, (^Load_One)(data), d, message))
 }

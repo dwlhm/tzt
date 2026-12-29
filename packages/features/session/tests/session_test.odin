@@ -4,6 +4,7 @@ import "core:fmt"
 import "core:os"
 import "core:path/filepath"
 import "core:strings"
+import "core:sync"
 import "core:sys/posix"
 import "core:testing"
 import "core:thread"
@@ -313,6 +314,72 @@ panes_without_a_file_give_way :: proc(t: ^testing.T) {
 	testkit.start(&k, 40, 120)
 	testkit.press(&k, ":session\r")
 	shows(t, &k, "*b:0:0")
+	testkit.stop(&k)
+}
+
+// The rest of the files comes while the person works. What they do with one of
+// those files in the meantime counts.
+@(test)
+the_person_is_faster :: proc(t: ^testing.T) {
+	desk := sit(t, "session-faster")
+	defer rise(desk)
+	k: testkit.Kit
+	testkit.start(&k, 40, 120)
+	testkit.press(&k, ":e b\r:e c\r:e d\r:e a\r")
+	leave(t, &k)
+
+	Slow :: struct {
+		first: bool, // the next load of b waits for gate
+		gate:  sync.Sema,
+	}
+	@(static) slow: Slow
+	begin :: proc(k: ^testkit.Kit) {
+		slow = {first = true}
+		testkit.start(k, 40, 120)
+		inject_at(&k.e.sources, 0, editor.Source{load = proc(path: string, _: ^editor.Loaded) -> editor.Load_Status {
+			if filepath.base(path) == "b" && sync.atomic_exchange(&slow.first, false) do sync.wait(&slow.gate)
+			return .Not_Mine
+		}})
+		testkit.send(k, ":session\r")
+		testkit.wait_until(k, proc(k: ^testkit.Kit) -> bool {return k.e.current.path != "" && !sync.atomic_load(&slow.first)})
+	}
+	// type sends keys whose files come although b still waits.
+	type :: proc(k: ^testkit.Kit, keys: string) {
+		testkit.send(k, keys)
+		testkit.wait_until(k, proc(k: ^testkit.Kit) -> bool {return !k.e.hold.active})
+	}
+	names :: proc(k: ^testkit.Kit) -> string {
+		b := strings.builder_make(context.temp_allocator)
+		for name in ([?]string{"a", "b", "c", "d"}) {
+			for d in k.e.documents do if filepath.base(d.path) == name do strings.write_string(&b, name)
+		}
+		return strings.to_string(b)
+	}
+
+	// Closed while it is loaded, and before its turn.
+	begin(&k)
+	type(&k, ":e b\r")
+	type(&k, ":bd\r")
+	type(&k, ":e c\r")
+	type(&k, ":bd\r")
+	testing.expect_value(t, names(&k), "a")
+	sync.post(&slow.gate)
+	testkit.press(&k, "")
+	testing.expect_value(t, names(&k), "ad")
+	says(t, &k, "Session: 4 files")
+	testkit.stop(&k)
+
+	// Closed and opened again: it stays, where the person is in it.
+	k = {}
+	begin(&k)
+	type(&k, ":e b\r")
+	type(&k, ":bd\r")
+	type(&k, ":e b\r")
+	type(&k, ":7\r")
+	sync.post(&slow.gate)
+	testkit.press(&k, "")
+	testing.expect_value(t, names(&k), "abcd")
+	shows(t, &k, "*b:6:0")
 	testkit.stop(&k)
 }
 

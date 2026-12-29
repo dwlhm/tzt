@@ -284,12 +284,13 @@ _start_open :: proc(e: ^Editor, path: string, target: ^Document, line: int, colu
 
 // Load is how load_document ended.
 Load :: enum {
-	Loaded, // the document is open now, or was already
+	Loaded, // the document is open now
+	Open, // it was already, maybe only since the load began
 	Missing, // there is nothing at the path
 	Failed, // message tells why
 }
 
-// Load_Done is told the end of load_document. d is nil unless it was loaded;
+// Load_Done is told the end of load_document. d is nil unless it is open;
 // message is valid during the call and may be "".
 Load_Done :: proc(e: ^Editor, data: rawptr, d: ^Document, result: Load, message: string)
 
@@ -300,7 +301,7 @@ Load_Done :: proc(e: ^Editor, data: rawptr, d: ^Document, result: Load, message:
 load_document :: proc(e: ^Editor, path: string, data: rawptr, done: Load_Done) {
 	assert(done != nil, "editor: nobody wants the document")
 	if d := find_document(e, path); d != nil {
-		done(e, data, d, .Loaded, "")
+		done(e, data, d, .Open, "")
 		return
 	}
 	job := new(Open_Job)
@@ -352,7 +353,7 @@ _load_done :: proc(data: rawptr) {
 	job := (^Open_Job)(data)
 	e := job.e
 	d := find_document(e, job.path) // it may have been opened meanwhile
-	result := Load.Loaded
+	result := Load.Open
 	message := ""
 	if d == nil do switch {
 	case job.status != .Loaded:
@@ -364,6 +365,7 @@ _load_done :: proc(data: rawptr) {
 		d = _new_document(e, job.path, job.source, job.loaded.state, job.loaded.text, job.loaded.draft)
 		job.loaded.state, job.loaded.text = nil, nil
 		_fire_open(e, d)
+		result = .Loaded
 	}
 	job.loaded_by(e, job.data, d, result, message)
 	_free_open(job)
