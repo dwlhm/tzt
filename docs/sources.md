@@ -86,27 +86,29 @@ undo lines without losing item identity.
 
 ## Examples
 
-### 1. Minimal read-only plugin (`blame://`)
+Write the whole path of the program in the config: `~` is not filled in there.
+
+### 1. Minimal read-only plugin (`man://`)
 
 ```sh
 #!/bin/sh
-# Save as ~/.local/bin/tzt-blame and chmod +x
-op="$1"
-uri="$2"
-file="${uri#blame://}"
+# Save as ~/.local/bin/tzt-man and chmod +x
+page="${2#man://}"
 
-if [ "$op" = "load" ]; then
-  printf '@tzt\nreadonly\nparent %s\nmessage blame: %s\n---\n' "$file" "$file"
-  git blame --line-porcelain -- "$file" 2>/dev/null || git blame -- "$file"
+if [ "$1" = "load" ]; then
+  text="$(GROFF_NO_SGR=1 man "$page" | col -bx)"
+  [ -n "$text" ] || exit 1
+  printf '@tzt\nreadonly\nmessage man %s\n---\n%s\n' "$page" "$text"
 fi
 ```
 
 In `~/.config/tzt/config`:
 
 ```text
-source blame ~/.local/bin/tzt-blame
-map NORMAL gb :open<Space>blame://{file}<CR>
+source man /Users/you/.local/bin/tzt-man
 ```
+
+Then `:open man://ls` shows the page of `ls`.
 
 ### 2. Editable plugin with consent (`todo://`)
 
@@ -140,6 +142,6 @@ esac
 In `~/.config/tzt/config`:
 
 ```text
-source todo ~/.local/bin/tzt-todo
+source todo /Users/you/.local/bin/tzt-todo
 map NORMAL gt :open<Space>todo://list<CR>
 ```

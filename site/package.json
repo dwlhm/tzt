@@ -1,0 +1,29 @@
+{
+  "name": "tzt-docs",
+  "private": true,
+  "version": "0.1.0",
+  "description": "The website of the documentation of tzt",
+  "scripts": {
+    "dev": "astro dev",
+    "start": "astro dev",
+    "build": "astro build",
+    "preview": "astro preview",
+    "astro": "astro"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.31.0",
+      "onFail": "download"
+    }
+  },
+  "packageManager": "pnpm@12.31.0",
+  "type": "module",
+  "dependencies": {
+    "@astrojs/starlight": "^0.43.4",
+    "astro": "^7.5.3"
+  }
+}

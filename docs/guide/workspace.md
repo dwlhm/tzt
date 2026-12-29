@@ -1,175 +1,152 @@
-# 3. Folder, Split, Buffer, LSP & Syntax
+# Files, panes and language servers
 
-← [Edit Kode & Pencarian](code-editing.md) | [Daftar Isi](../guide.md) | Lanjut: [Git di `tzt` →](../git.md)
+## A directory is a buffer
 
----
+`-` opens the directory of the file you are in.
 
-## File Manager Sebagai Buffer (`-`)
-
-Tekan **`-`** di Normal mode untuk membuka folder tempat file saat ini berada.
-
-| Tombol | Aksi di Buffer Folder |
+| Key | What it does there |
 | --- | --- |
-| `Enter` | Buka file atau masuk ke subfolder di baris kursor |
-| `-` | Naik satu level ke folder induk (*parent*) |
-| `Esc` | Tutup buffer folder dan kembali ke file sebelumnya |
+| `Enter` | Open the file or directory on this line |
+| `-` | Go up to the parent |
+| `Esc` | Close it and go back to the file |
 
-**Mengelola file cukup dengan mengedit teksnya**, lalu jalankan **`:w`** (`tzt` menampilkan rencana perubahan dan menunggu konfirmasi **`y`**):
-- **Rename:** ubah nama file pada barisnya.
-- **Buat baru:** tulis baris baru berisi nama file (akhiri dengan `/` untuk membuat folder).
-- **Copy:** duplikat baris (`yy` lalu `p`) dan beri nama baru.
-- **Hapus:** hapus barisnya (`dd`) — dipindahkan ke trash (`~/.local/state/tzt/trash`), bukan dihapus permanen.
+**You manage files by editing the text.** `:w` then shows what will happen and
+waits for `y`:
 
-Copy dan rename hanya berlaku di dalam satu daftar. Baris dari folder lain, atau dari daftar yang sudah ditutup, ditolak saat `:w`.
+- **Rename:** change the name.
+- **Create:** write a new line. End it with `/` for a directory.
+- **Copy:** copy the line (`yy`, `p`) and give it another name.
+- **Delete:** delete the line (`dd`). It goes to tzt's trash, not away for good.
 
-Kalau isi folder berubah dari luar, daftar yang belum kamu edit ikut diperbarui sendiri. Daftar yang sedang kamu edit tidak disentuh.
+Copying and renaming work within one listing. A line from another directory, or
+from a listing that you closed, is refused at `:w`. To move a file to another
+directory use `mv` in a shell.
 
----
+**Getting a deleted file back:** after `y`, `u` does not bring it back. Each save
+that deleted something has a directory of its own in `~/.local/state/tzt/trash`,
+with the files named like `0-notes.md`. Move them back from there. tzt never
+empties its trash.
 
-## File Berubah di Luar `tzt`
+## Files that change outside tzt
 
-`tzt` memantau file yang terbuka, misalnya saat `git checkout`, formatter, atau AI agent mengubahnya:
+tzt watches open files, for example when `git checkout`, a formatter or an agent
+changes them.
 
-| Kondisi buffer | Yang terjadi |
+| The buffer | What happens |
 | --- | --- |
-| Tidak ada perubahan yang belum disimpan | Dimuat ulang otomatis; kursor dan scroll tetap di tempat, `u` mengembalikan teks lama |
-| Ada perubahan yang belum disimpan | Teksmu **tidak pernah disentuh**. Status bar menampilkan `[changed outside, see :changes]` sampai kamu menyelesaikannya, dan `:w` menolak menimpa |
-| File dihapus di luar | Teks tetap ada, status bar menampilkan `[removed outside]`; `:w!` menulisnya lagi |
-| File jadi lebih besar dari 64 MiB | Tidak dimuat sendiri; `:e` memuatnya |
+| Has no unsaved changes | It is loaded again. The cursor stays, and `u` brings the old text back |
+| Has unsaved changes | Your text is **never touched**. The status line says `[changed outside, see :changes]`, and `:w` refuses to write over the file |
+| The file was removed | The text stays, with `[removed outside]`; `:w!` writes it again |
+| The file grew beyond 64 MiB | It is not loaded by itself; `:e` does it |
 
-Cara menyelesaikan konflik:
-- **`:changes`** — lihat beda antara file di disk (`-`) dan teksmu (`+`). `Enter` melompat ke baris itu, `Esc` menutup.
-- **`:w!`** — pakai teksmu, timpa yang di disk.
-- **`:e!`** — pakai yang di disk (`u` masih mengembalikan teksmu).
+To settle a conflict:
 
----
+- `:changes` compares the disk (`-`) with your text (`+`).
+- `:w!` takes your text.
+- `:e!` takes the one on the disk (`u` still brings yours back).
 
-## Session
+## After the terminal went away
 
-Saat keluar, `tzt` mencatat file yang terbuka, posisi kursor, dan susunan split **per folder kerja**. Teks yang belum disimpan tidak ikut dicatat.
+When the terminal window closes or a connection drops while you have unsaved
+changes, tzt keeps them. `:recover` lists what was kept:
 
-| Perintah | Fungsi |
+1. `:recover`, then `Enter` on a file. The names start with the time, so the newest
+   is the last.
+2. The first line, `# tzt-recovery …`, says which file it was. The rest is your
+   text.
+3. Copy what you need, or delete the first line and save it in the place of the
+   file: `:w! path/to/file`. If that file is open too, close it first (`:bd`).
+
+The files are in `~/.local/state/tzt/recovery`, and only you can read them. Delete
+the ones you are done with there. When tzt is killed by force (`kill -9`) or the
+computer loses power, nothing is kept.
+
+## Sessions
+
+When you quit, tzt notes the open files, the cursors and the panes, **for each
+directory** you start it in. Unsaved text is not part of it.
+
+| Command | What it does |
 | --- | --- |
-| `:session` | Buka lagi session terakhir di folder ini |
-| `set session on` (di config) | Otomatis, hanya saat `tzt` dibuka **tanpa argumen** |
+| `:session` | Open what was open here last time |
+| `set session on` (in the config) | Do that by itself when tzt starts **without a name** |
 
-- File yang sudah hilang dilewati dan disebut di baris pesan; panelnya diberikan ke panel sebelah.
-- Membuka satu file saja (misalnya pesan commit lewat `git commit`) tidak menimpa session yang isinya lebih banyak.
-- File session disimpan di `~/.local/state/tzt/session` dan aman dihapus.
+- Files that are gone are skipped, and named in the message.
+- Opening a single file, such as a commit message, does not replace a session that
+  holds more.
 
----
+## Panes
 
-## Split Window
-
-| Perintah / Tombol | Fungsi |
+| Command / Key | What it does |
 | --- | --- |
-| `:sp [file]` | Belah layar horizontal (atas-bawah) |
-| `:vsp [file]` | Belah layar vertikal (kiri-kanan) |
-| `Ctrl-w h/j/k/l` | Pindah fokus ke panel kiri / bawah / atas / kanan (atau langsung `Ctrl-h/j/k/l`) |
-| `Ctrl-w >` / `<` | Perlebar / persempit panel aktif (mendukung count, mis. `10 Ctrl-w >`) |
-| `Ctrl-w +` / `-` | Perpanjang / perpendek tinggi panel aktif |
-| `Ctrl-w =` | Samakan ulang rasio semua panel |
-| `Ctrl-w q` | Tutup panel aktif |
-| `Ctrl-w o` atau `:only` | Tutup semua panel lain, sisakan panel aktif |
+| `:sp [file]`, `Ctrl-w s` | Split, one above the other |
+| `:vsp [file]`, `Ctrl-w v` | Split side by side |
+| `Ctrl-h` `Ctrl-j` `Ctrl-k` `Ctrl-l` | Go to the pane left, below, above, right (also with `Ctrl-w` first) |
+| `Ctrl-w >` / `<` | Wider / narrower, with a count: `10 Ctrl-w >` |
+| `Ctrl-w +` / `-` | Taller / shorter |
+| `Ctrl-w =` | All the same size |
+| `Ctrl-w q`, `Ctrl-w c` | Close this pane |
+| `Ctrl-w o`, `:only` | Close the others |
 
----
+## Open buffers
 
-## Daftar Buffer Terbuka
-
-| Perintah / Tombol | Fungsi |
+| Command / Key | What it does |
 | --- | --- |
-| `:ls` atau `:buffers` | Lihat daftar buffer terbuka (`Enter` untuk berpindah) |
-| `:b <nama/nomor>` | Pindah ke buffer tertentu |
-| `:bd` (`:bd!` paksa) | Tutup buffer saat ini |
-| `Ctrl-^` | Bolak-balik cepat ke buffer sebelumnya |
-| `:recent` | Daftar file yang terakhir dibuka, juga dari sesi lain (`Enter` untuk membuka) |
+| `:ls`, `:buffers` | List them; `Enter` goes to one |
+| `:b <name or number>` | Go to one |
+| `:bd` (`:bd!` to insist) | Close this one |
+| `Ctrl-^` | Back to the one before |
+| `:recent` | The last 200 files you opened, also in other sessions |
 
-`:recent` menyimpan 200 file terakhir di `~/.local/state/tzt/recent`. File yang sudah tidak ada tidak ditampilkan.
+## Finding a command or key
 
----
+`:commands` lists every command and `:keys` every key, with those of your config.
+`Enter` on a line writes the command into the command line, and nothing runs until
+you press `Enter` again. `gF` filters the list.
 
-## Mencari Perintah dan Tombol
+## Language servers
 
-| Perintah | Fungsi |
+With a language server installed you get:
+
+| Key / Command | What it does |
 | --- | --- |
-| `:commands` | Daftar semua perintah beserta penjelasannya |
-| `:keys` | Daftar semua tombol, termasuk yang kamu buat sendiri di config |
+| Typing; `Ctrl-n` / `Ctrl-p` | **Completion**, from the server or else from words of the buffer. `Tab` takes a choice, `Down`/`Up` move, `Enter` takes it once you moved, `Esc` closes |
+| Typing a call | Its parameters, with the current one underlined |
+| `gd`, `:lsp-def` | Go to the definition (`Ctrl-o` comes back) |
+| `gr`, `:lsp-refs` | List where a name is used |
+| `K`, `:lsp-hover` | Type and documentation |
+| `:symbols [word]` | The symbols of this file, or those of the project that match |
+| `]d` / `[d` | Next / previous error or warning |
+| `:lsp-diag` | All errors and warnings, also of files that are not open |
+| `ga`, `:lsp-fix` | Fixes and other code actions |
+| `:fmt`, `:lsp-fmt` | Format this file |
+| `:lsp-rename <name>` | Rename everywhere |
+| `:lsp [command]` | Start the server for this file, or another program for its extension |
+| `:lsp-stop` (`:lsp-stop!` all) | Stop it |
 
-`Enter` pada satu baris menulis perintahnya di command line; belum ada yang dijalankan sampai kamu menekan `Enter` lagi. Pakai `gF` untuk menyaring daftarnya, `Esc` untuk menutupnya.
+A rename or fix that reaches other files is listed first, in `[rename]` or
+`[fix]`. `:w` and `y` then write all files at once. Nothing is written when one of
+them has unsaved changes, changed since, is gone, or cannot be written.
 
----
+### Which server runs
 
-## Fitur IDE / LSP
+These are known without any setting; the program itself has to be installed:
 
-Jika kamu memiliki language server terpasang (`ols`, `pyright`, `rust-analyzer`, `gopls`, `clangd`, dll.):
+| Files | Program | The root of the project has one of |
+| --- | --- | --- |
+| Odin | `ols` | `ols.json`, `odinfmt.json` |
+| Rust | `rust-analyzer` | `Cargo.lock`, `Cargo.toml` |
+| Go | `gopls` | `go.work`, `go.mod` |
+| Python | `pyright-langserver` | `pyrightconfig.json`, `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` |
+| C, C++ | `clangd` | `compile_commands.json`, `compile_flags.txt`, `.clangd` |
+| JavaScript, TypeScript | `typescript-language-server` | `tsconfig.json`, `jsconfig.json`, `package.json` |
 
-| Tombol / Perintah | Fungsi |
-| --- | --- |
-| Auto-popup / `Ctrl-n` / `Ctrl-p` (Insert) | **Popup autocomplete** (dari LSP, *fallback* ke kata di buffer). Muncul otomatis saat ngetik (debounce ~100 ms; `Tab` terima, `Down`/`Up` navigasi, `Enter` terima jika sudah navigasi, `Esc` tutup). Atur mode lewat `set auto-complete auto|manual|off` |
-| `gd` atau `:lsp-def` | *Go to definition*, tepat di kolomnya (kembali dengan `Ctrl-o`) |
-| `gr` atau `:lsp-refs` | Daftar semua pemakaian simbol di bawah kursor |
-| `:symbols` | Daftar simbol di file ini (anak simbol menjorok ke dalam) |
-| `:symbols <kata>` | Cari simbol di seluruh project |
-| `]d` / `[d` | Lompat ke error/warning berikutnya / sebelumnya dan tampilkan pesannya (bisa pakai hitungan: `3]d`) |
-| Ngetik argumen fungsi (Insert) | **Signature help**: satu baris berisi parameter fungsi, yang sedang diisi digarisbawahi. Muncul di atas baris kursor (di bawahnya jika kursor di baris teratas), bisa tampil bersama popup completion, hilang saat `Esc` atau keluar dari kurung |
-| `ga` atau `:lsp-fix` | Jalankan *code action / quick fix*. Yang mengubah file lain ditampilkan dulu di buffer `[fix]` |
-| `K` atau `:lsp-hover` | Tampilkan dokumentasi / tipe simbol di bawah kursor |
-| `:lsp-diag` | Daftar error & warning semua file yang dilaporkan server, juga yang tidak sedang dibuka; error lebih dulu (di file yang terbuka juga tampil sebagai *inline virtual text*) |
-| `:fmt` atau `:lsp-fmt` | Format file lewat LSP (bisa otomatis via `set format-on-save on`) |
-| `:lsp-rename <nama>` | Rename simbol di seluruh proyek. Jika file lain ikut berubah, daftarnya tampil di buffer `[rename]` |
-| `:lsp` / `:lsp <command>` | Mulai language server untuk file ini, atau pakai command lain untuk ekstensi file ini |
-| `:lsp-stop` (`:lsp-stop!` semua) | Hentikan language server file ini. Dari buffer tanpa server (misalnya daftar), semua dihentikan |
+Without such a file the root is where `.git` is, or else the directory tzt was
+started in. Each project and language has a server of its own, and they run side by
+side. For other languages see [Configuration](configuration.md#language-servers).
 
-Hasil `gr`, `:symbols`, dan `:lsp-diag` adalah buffer teks biasa dengan baris `path:baris: isi`: `Enter` membuka tempatnya, tepat di kolomnya, `Esc` menutup. Path di dalam direktori kerja ditulis relatif.
+- `:lsp` starts a server, or `set lsp-auto on` does when a file is opened.
+- One that ended is not started again by itself; run `:lsp`.
+- Files larger than 1 MiB are not sent.
 
-`[rename]` dan `[fix]` belum mengubah apa pun: `:w` lalu `y` menulis semua file sekaligus. Semuanya diperiksa dulu, dan `:w` ditolak tanpa menulis apa pun jika:
-
-- salah satu file terbuka dengan perubahan yang belum disimpan (simpan dulu, lalu `:w` lagi di daftar);
-- isi file di disk bukan lagi teks yang dikenal server, atau berubah sejak ditanyakan (jalankan perintahnya lagi);
-- salah satu file hilang atau tidak bisa ditulis.
-
-### Beberapa server sekaligus
-
-Setiap pasangan (command, root project) punya server sendiri, jadi file Go dan C, atau dua project yang berbeda, bisa dibuka bersamaan. Command dipilih dari ekstensi file (`lsp .ext command` di config), root dicari ke atas dari letak file, tidak pernah melewati direktori yang berisi `.git`:
-
-| Bahasa | Penanda root, dari yang diutamakan |
-| --- | --- |
-| Odin | `ols.json`, `odinfmt.json` |
-| Rust | `Cargo.lock`, `Cargo.toml` |
-| Go | `go.work`, `go.mod` |
-| Python | `pyrightconfig.json`, `pyproject.toml`, `setup.py`, `setup.cfg`, `requirements.txt` |
-| C / C++ | `compile_commands.json`, `compile_flags.txt`, `.clangd` |
-| JS / TS | `tsconfig.json`, `jsconfig.json`, `package.json` |
-| Semua | `.git`; jika tidak ada satu pun, direktori kerja |
-
-File di luar direktori kerja yang tidak punya penanda (misalnya header sistem yang dibuka lewat `gd`) ikut server sejenis yang terakhir ditanya.
-
-`set lsp-auto on` memulai server saat file dibuka. Server yang mati, gagal, atau dihentikan **tidak** dimulai ulang otomatis: jalankan `:lsp`. Server lain tidak terganggu. Permintaan yang tidak didukung server menghasilkan pesan, dan jawaban yang datang setelah teksnya berubah dibuang. File di atas 1 MiB tidak dikirim ke server.
-
-Jika language server mendukung **`textDocument/semanticTokens/full`**, `tzt` otomatis menambahkan pewarnaan semantik di atas syntax highlighter bawaan.
-
----
-
-## Custom Syntax Highlighting (Tanpa Recompile)
-
-Selain 9 bahasa bawaan (Odin, C/C++, Rust, Go, Python, JS/TS, Shell, JSON, Nix), kamu bisa menambah atau meng-override bahasa apa saja dengan menaruh file `.conf` di `~/.config/tzt/syntax/` (atau `$TZT_SYNTAX_DIR`):
-
-```ini
-ext = .zig .zon
-line-comment = //
-block-comment = false
-single-quote = char
-pascal-types = true
-keywords = align allowzero and ...
-types = anyerror bool u8 usize ...
-```
-
-Untuk membuat `.conf` otomatis dari grammar Tree-sitter yang sudah ada:
-
-```sh
-python3 scripts/ts2tzt.py /path/ke/tree-sitter-zig --ext .zig,.zon -o ~/.config/tzt/syntax/zig.conf
-```
-
----
-
-← [Edit Kode & Pencarian](code-editing.md) | [Daftar Isi](../guide.md) | Lanjut: [Git di `tzt` →](../git.md)
+Next: [Git](../git.md)

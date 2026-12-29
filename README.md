@@ -6,7 +6,8 @@ everything else are text in the same kind of buffer, with the same undo.
     ./build.sh build src/tzt -o:speed -out:build/tzt
     build/tzt [file or directory]
 
-Nix provides the tools; the scripts enter the dev shell on their own.
+Nix provides the tools; the scripts enter the dev shell on their own. Releases have
+it built, for Macs with Apple silicon: [docs/guide/install.md](docs/guide/install.md).
 
 ## Using it
 
@@ -20,7 +21,8 @@ incremental structural selection), `.`, `u` (persisted across sessions in
 `"+p` pastes from it, `p P`, `/ ? n N *`, and `Ctrl-p` (`:pick`) for
 interactive fuzzy file picking. `:w :q :wq :e name :42 :!cmd :r !cmd :set`,
 with `!` to insist.
-For a complete beginner-friendly guide, see [docs/guide.md](docs/guide.md).
+For a complete beginner-friendly guide, see [docs/guide.md](docs/guide.md), and for
+all keys and commands [docs/reference.md](docs/reference.md).
 
 `ys` `cs` `ds`, and `S` on a selection, put brackets, quotes and tags around a
 text, change them and take them away. Brackets and quotes close themselves while
@@ -86,3 +88,23 @@ checks them: [docs/laws.md](docs/laws.md).
     ./test.sh         only the tests
 
 `scripts/vim_oracle.py` asks Neovim again after a change to the Vim test cases.
+
+`site/` is the website of the documentation. It shows the pages of `docs/`, so
+write there. `pnpm --dir site install` once, then `pnpm dev`. A push to `main`
+publishes it.
+
+## Releasing
+
+The git tag is the version; no file has it. Run `./check.sh` first: CI runs the same
+checks but does not judge time, as its machines are shared. Then:
+
+    git tag -a v0.1.0 -m v0.1.0
+    git push origin v0.1.0
+
+The tag is checked, built and published with the `feat`, `fix` and `perf` commits
+since the tag before as its notes. One with a `-`, such as `v0.1.0-rc.1`, becomes a
+prerelease. `scripts/package.sh dev` makes the same archive here, in `build/release`.
+
+## License
+
+[MIT](LICENSE)

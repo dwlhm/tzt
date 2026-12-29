@@ -1,40 +1,51 @@
-# Panduan Menggunakan `tzt`
+# tzt
 
-`tzt` adalah text editor terminal bergaya Vim yang cepat dan ringan.
-Satu prinsip utamanya: **semuanya adalah teks di dalam buffer**—file kode, folder (`-`), status Git (`gs`), riwayat commit (`gh`), dan daftar buffer (`:ls`) semuanya bisa kamu navigasi dengan tombol yang sama.
+tzt is a fast, small text editor for the terminal, with the keys of Vim. One idea
+runs through all of it: **everything is text in a buffer**. Code, a directory
+(`-`), the state of git (`gs`), search results and the talk with a coding agent
+are all read, searched and edited with the same keys.
 
-Isi sebuah buffer ada dua macam:
+What is in a buffer is one of two kinds:
 
-- **Draft**: teks milikmu. Bisa diedit, dan `:w` menjalankannya. Contohnya file, folder, status Git, dan prompt agent.
-- **Readout**: teks milik program. Bisa dibaca, dicari, disalin, dan di-`Enter`, tapi tidak bisa diedit. Contohnya diff, riwayat commit, `:ls`, dan riwayat percakapan agent. Status line menampilkan `[readout]` kalau seluruh buffer begitu. `:w <nama>` menyimpan salinannya sebagai file biasa.
+- **Draft**: your text. You can edit it, and `:w` carries it out. Files,
+  directories, git status and the prompt for an agent are Drafts.
+- **Readout**: text of a program. You can read, search and copy it, and press
+  `Enter` on it, but not edit it. Diffs, commits, `:ls` and what was said with an
+  agent are Readouts. The status line shows `[readout]` when all of a buffer is.
+  `:w <name>` saves a copy as an ordinary file.
 
-## Daftar Panduan (Baca Berurutan untuk Pemula)
+## Pages
 
-1. **[Dasar-Dasar `tzt`](guide/basics.md)** — Build & jalankan, mengenal 3 mode (Normal/Insert/Visual), simpan & keluar, navigasi dasar, edit teks, named registers, persistent undo, opsi `:set`, dan clipboard sistem.
-2. **[Edit Kode & Pencarian](guide/code-editing.md)** — Rumus `operator + objek`, **structural editing** (`af`/`if`, `ac`/`ic`, `ao`/`io`, `aa`/`ia`, incremental selection `+`/`-`, `]f`/`[f`, `]c`/`[c`), smart indent, shell filter (`:!`/`!<motion>`), komentar, fuzzy picker (`Ctrl-p`), dan cari di file/proyek (`/`/`:find`/`:grep`).
-3. **[Folder, Split, Buffer, LSP & Syntax](guide/workspace.md)** — File manager berbasis buffer (`-`), split window & resize (`:sp`/`:vsp`, `Ctrl-w >/< /+/- /=`), manajemen buffer (`:ls`/`:b`/`:bd`), fitur IDE/LSP (`gd`, `ga`, `:fmt`, popup completion, semantic tokens), dan custom syntax `.conf` + `scripts/ts2tzt.py`.
-4. **[Git di `tzt`](git.md)** — Status & staging (`gs`), riwayat commit (`gh`), diff, dan kelola branch (`:Gbranch`).
-5. **[Custom CLI Sources](sources.md)** — Menambahkan sumber data CLI sendiri sebagai buffer.
-6. **[Coding Agent](agent.md)** — Ngobrol dengan coding agent (ACP) sebagai buffer, kirim konteks (`Ctrl-g s`), jawab izin (`Ctrl-g p`), review & undo perubahan per giliran (`Ctrl-g r` / `Ctrl-g u`).
+New to Vim keys? Read the first four in this order.
 
----
+1. [Install and run](guide/install.md)
+2. [The basics](guide/basics.md): modes, moving, editing, undo, clipboard, macros
+3. [Editing code and searching](guide/code-editing.md): text objects, surround,
+   folds, several cursors, snippets, search and replace in a project
+4. [Files, panes and language servers](guide/workspace.md): directories, splits,
+   sessions, recovery, completion, errors
+5. [Git](git.md): stage, commit, history, branches, blame
+6. [Coding agents](agent.md): prompts, permissions, review and undo
+7. [Configuration](guide/configuration.md): options, keys, colours, languages
+8. [Custom sources](sources.md): show a program of your own as a buffer
+9. [Keys and commands](reference.md): all of them on one page
 
-## Cheat Sheet 1 Menit
+## One-minute cheat sheet
 
 ```text
-Keluar & Simpan :  :w (simpan)   :wq (simpan+keluar)   :q! (keluar tanpa simpan)
-Mode            :  i (ketik)     Esc (kembali Normal)  v / V (blok teks)
-Gerak           :  h j k l       w b (kata)   gg G (awal/akhir)   Ctrl-d/u (scroll)
-Edit Cepat      :  dd (hapus baris)   yy p (copy-paste)   u / Ctrl-r (undo/redo)
-Edit Kode       :  daf/dif (fungsi)  dac/dic (type)  dao/dio (if/for)  daa/cia (arg)
-Visual Expand   :  v lalu + / - (expand / shrink seleksi struktural bertahap)
-Shell & Filter  :  :!cmd (output buffer)   :r !cmd (sisip)   !ip sort (pipe filter)
-Cari & Pilih    :  /pola (file)   Ctrl-p / :pick (fuzzy file)   :find   :grep
-Hasil Cari      :  g/ (grep)   g* (kata ini)   ]q [q (hasil lain)   gb (daftar)   gF (saring)
-Cari Perintah   :  :commands   :keys   :recent (file terakhir)
-Autocomplete    :  Otomatis muncul saat ketik (Tab terima, ↑/↓ pilih) atau Ctrl-n/p; :set auto-complete auto|manual|off
-Navigasi Proyek :  - (folder)     gs (Git status)   gh (Git log)   Ctrl-^ (file lalu)
-Opsi Cepat      :  :set tab-width 4   :set expandtab on   :set relative-number on   :set wrap off
+Save and quit   :w (save)   :wq (save and quit)   :q! (quit, throw changes away)
+Modes           i (type)   Esc (back to Normal)   v / V (select)
+Move            h j k l   w b (word)   gg G (top/bottom)   Ctrl-d/u (scroll)
+Edit            dd (delete line)   yy p (copy, paste)   u / Ctrl-r (undo/redo)   . (again)
+Code            daf dif (function)   dac dic (type)   dao dio (if/for)   daa cia (argument)
+Select more     v, then + and -
+Shell           :!cmd (output in a buffer)   :r !cmd (insert)   !ip sort (filter)
+Find            /text (this file)   Ctrl-p (files by name)   g/ (all files)   g* (this word)
+Results         ]q [q (next/previous)   gb (back to the list)   gF (filter lines)
+Completion      shows as you type: Tab takes it, Up/Down choose
+Get around      - (directory)   gs (git status)   gh (git log)   Ctrl-^ (last file)
+Agent           Ctrl-g g (talk)   Ctrl-g p (what it asks)   Ctrl-g u (undo its turn)
+Look things up  :commands   :keys   :recent
 ```
 
-> **Aturan emas pemula:** kalau bingung sedang di mode apa, tekan **`Esc`** — kamu selalu kembali dengan aman ke **Normal mode**.
+Not sure which mode you are in? Press `Esc`. It always leads back to Normal mode.

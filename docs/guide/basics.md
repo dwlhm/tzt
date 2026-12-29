@@ -1,151 +1,117 @@
-# 1. Dasar-Dasar `tzt`
+# The basics
 
-← [Daftar Isi](../guide.md) | Lanjut: [Edit Kode & Pencarian →](code-editing.md)
+## Modes
 
----
-
-## Build & Menjalankan
-
-```sh
-# Build versi rilis (paling cepat)
-./build.sh build src/tzt -o:speed -out:build/tzt
-
-# Buka satu file
-./build/tzt README.md
-
-# Buka sebuah folder
-./build/tzt packages/
-```
-
----
-
-## Mengenal 3 Mode Utama
-
-Jika kamu baru pertama kali memakai editor bergaya Vim, cukup hafalkan 3 mode ini:
-
-| Mode | Fungsi | Cara Masuk | Kembali ke Normal |
+| Mode | What it is for | How to get there | Back to Normal |
 | --- | --- | --- | --- |
-| **Normal** | Navigasi, hapus, copy, paste, jalankan perintah (mode awal) | *(default)* | — |
-| **Insert** | Mengetik teks biasa seperti Notepad / VS Code | `i`, `a`, `o`, `c` | Tekan **`Esc`** |
-| **Visual** | Memblok/memilih teks sebelum dihapus atau dicopy | `v` (huruf), `V` (baris) | Tekan **`Esc`** |
+| **Normal** | Moving, deleting, copying, commands. tzt starts here | | |
+| **Insert** | Typing text | `i`, `a`, `o`, `c` | `Esc` |
+| **Visual** | Selecting text to delete, copy or change it | `v` (characters), `V` (lines), `Ctrl-v` (a block) | `Esc` |
 
----
+## Save and quit
 
-## Simpan & Keluar (Normal Mode)
+Type `:`, the command, and `Enter`:
 
-Ketik `:`, tulis perintahnya, lalu tekan `Enter`:
-
-| Perintah | Arti |
+| Command | What it does |
 | --- | --- |
-| `:w` | Simpan file (*write*) |
-| `:q` | Keluar (*quit*) — ditolak jika ada perubahan belum disimpan |
-| `:wq` atau `:x` | Simpan lalu keluar |
-| `:q!` | Keluar paksa **tanpa** menyimpan |
-| `:e namafile` | Buka file lain |
-| `:42` | Lompat langsung ke baris 42 |
+| `:w` | Save |
+| `:w name` | Save under a name |
+| `:q` | Quit; refused while there are unsaved changes |
+| `:wq` or `:x` | Save and quit |
+| `:q!` | Quit and throw unsaved changes away |
+| `:e name` | Open a file or directory |
+| `:42` | Go to line 42 |
 
----
+`!` after a command means that you insist.
 
-## Navigasi Dasar
+## Moving
 
-| Tombol | Gerakan |
+| Key | Where it goes |
 | --- | --- |
-| `h` `j` `k` `l` | Kiri, Bawah, Atas, Kanan (tombol panah juga bisa) |
-| `w` / `b` / `e` | Maju per kata / mundur per kata / akhir kata |
-| `0` / `$` | Awal baris / akhir baris |
-| `gg` / `G` | Paling atas file / paling bawah file |
-| `Ctrl-d` / `Ctrl-u` | Scroll turun / naik setengah layar |
-| `f<huruf>` / `t<huruf>` | Lompat ke / tepat sebelum `<huruf>` di baris ini |
-| `%` | Lompat ke kurung pasangan `( )`, `[ ]`, `{ }` |
+| `h` `j` `k` `l` | Left, down, up, right (the arrow keys work too) |
+| `w` / `b` / `e` | Next word / word before / end of the word |
+| `W` / `B` / `E` | The same, with only blanks between words |
+| `0` / `^` / `$` | Start of the line / first character that is not blank / end |
+| `gg` / `G` | Top / bottom of the file |
+| `{` / `}` | Paragraph before / next paragraph |
+| `f<char>` / `t<char>` | To / just before a character in this line; `F` and `T` go back |
+| `;` / `,` | The last `f` `t` `F` `T` again / the other way |
+| `%` | The matching bracket |
+| `Ctrl-d` / `Ctrl-u` | Half a page down / up |
+| `Ctrl-f` / `Ctrl-b` | A page down / up |
+| `zt` / `zz` / `zb` | Scroll so that this line is at the top / middle / bottom |
 
-### Riwayat Lompatan (*Jump List*)
-- **`Ctrl-o`** → balik ke posisi sebelum lompat (*older*)
-- **`Ctrl-i`** → maju lagi (*newer*)
-- **`Ctrl-^`** → bolak-balik cepat antara file aktif dan file sebelumnya
+A number before a key repeats it: `3w`, `10j`. `42G` goes to line 42.
 
----
+### Going back
 
-## Edit Dasar, Undo & Clipboard
+- `Ctrl-o` goes back to where you were before a jump, `Ctrl-i` forward again.
+- `Ctrl-^` switches between this file and the one before.
+- **Marks:** `ma` marks this place as `a` (`a` to `z`). `` `a `` goes to that very
+  place, `'a` to the start of its line, also from another file that is open.
+  Marks move along with the text and last until you close the file.
 
-| Tombol | Aksi |
+## Editing
+
+| Key | What it does |
 | --- | --- |
-| `i` / `I` | Mulai mengetik sebelum kursor / di awal baris |
-| `a` / `A` | Mulai mengetik setelah kursor / di akhir baris |
-| `o` / `O` | Buat baris baru di bawah / di atas lalu mengetik |
-| `x` / `dd` | Hapus 1 huruf / hapus 1 baris (`3dd` hapus 3 baris) |
-| `yy` | Copy 1 baris |
-| `p` / `P` | Paste setelah / sebelum kursor |
-| `"ayy` / `"ap` | Copy ke / paste dari **named register** (`"a`–`"z`; huruf besar `"A`–`"Z` untuk *append*) |
-| `"+p` / `"+P` | Paste dari **clipboard sistem** (yang dicopy di aplikasi lain) |
-| `u` / `Ctrl-r` | Undo / Redo — riwayat undo disimpan otomatis antar sesi di `~/.local/state/tzt/undo/` |
-| `.` | Ulangi perubahan terakhir |
+| `i` / `a` | Type before / after the cursor |
+| `I` / `A` | Type at the start / end of the line |
+| `o` / `O` | New line below / above, and type |
+| `x` / `dd` | Delete a character / a line (`3dd`: three lines) |
+| `D` / `C` | Delete / change the rest of the line |
+| `r<char>` | Replace one character |
+| `~` | Upper case to lower and back |
+| `J` | Join this line and the next |
+| `yy` | Copy a line |
+| `p` / `P` | Paste after / before the cursor |
+| `u` / `Ctrl-r` | Undo / redo |
+| `.` | Do the last change again |
 
-**Clipboard sistem:**
-- `y` selalu ikut mengisi clipboard sistem, jadi hasilnya bisa dipaste di aplikasi lain. Pengecualiannya named register (`"ayy`).
-- Yang dihapus (`d`, `x`, `c`) tidak mengisinya. Kalau memang mau, pakai `"+d`.
-- Drag mouse memblok teks, dan teksnya langsung tercopy saat tombol dilepas. Dari mode Insert, setelah itu kembali ke Insert.
-- `"+p` bertanya dulu ke terminal. Ghostty bisa meminta izin (`clipboard-read`). Selama menunggu, tombol yang kamu tekan ditahan; `Esc` membatalkan.
-- Di mode Insert, tombol paste terminal (`Cmd-V`) juga bisa dipakai.
+**Pasting over a selection:** select, then `p`. The text that was there is
+replaced. It does not go into the register, so you can paste the same again.
+`P` does nothing in Visual mode.
 
----
+**Undo lasts:** the history of a file is kept when you save, and is there when you
+open the file again, as long as nothing else changed it meanwhile. That holds for
+the last 64 steps and files up to 1 MiB.
 
-## Opsi Konfigurasi (`:set` dan `~/.config/tzt/config`)
+### Registers and the clipboard
 
-Kamu bisa mengubah opsi langsung saat runtime lewat `:set` atau menyimpannya secara permanen di `~/.config/tzt/config` (pakai sintaks `set <opsi> <nilai>`):
+- `"ayy` copies into register `a`, and `"ap` pastes from it. There are `a` to `z`;
+  a capital letter adds to what is there (`"Ayy`).
+- `y` also copies to the clipboard of your system, except into a named register.
+  What you delete (`d`, `x`, `c`) does not go there, unless you say so: `"+d`.
+- `"+p` pastes from the system clipboard. tzt asks the terminal for it, and
+  Ghostty may ask you (`clipboard-read`). Keys you press meanwhile wait; `Esc`
+  gives up.
+- In Insert mode the paste key of your terminal (`Cmd-V`) works as well.
+- Dragging with the mouse selects, and copies when you let go.
 
-| Perintah | Fungsi |
-| --- | --- |
-| `:set` | Lihat nilai opsi saat ini |
-| `:set tab-width <1..16>` | Atur lebar tab (default `8`) |
-| `:set expandtab on\|off` | Pakai spasi saat menekan `Tab` atau indent `>`/`<` |
-| `:set relative-number on\|off` | Tampilkan nomor baris relatif di gutter (baris kursor tetap absolut) |
-| `:set wrap on\|off` | Baris panjang dilipat per kata (`on`, default) atau di-scroll horizontal (`off`) |
-| `:set auto-pair on\|off` | Kurung dan tanda kutip ditutup otomatis saat mengetik (`on`, default). Lihat [Kurung Otomatis](code-editing.md#kurung-otomatis) |
-| `:set decor on\|off` | File Markdown (`.md`, sampai 64 KB) dan percakapan agent ditampilkan rapi: judul, list, tabel, kotak kode, diagram Mermaid, dan [gambar](#gambar) (`on`, default), atau persis seperti teksnya (`off`). Isi file tidak berubah. Teks aslinya hanya terlihat di baris yang sedang diketik (mode Insert) |
-| `:set emoji on\|off` | Pakai emoji sebagai penanda di percakapan agent (`on`, default), atau tanda satu kolom (`off`) |
+### Macros
 
-### Gambar
+A macro is a series of keys that you record and play again.
 
-Gambar PNG dan JPEG tampil di tiga tempat: file gambar yang dibuka (`:e foto.png`), baris Markdown yang isinya hanya `![keterangan](foto.png)`, dan gambar yang dikirim agent.
+1. `qa` starts recording into `a` (`a` to `z`).
+2. Do the change once, on one line or item.
+3. `q` stops.
+4. `@a` plays it, `10@a` ten times, and `@@` plays the last one again.
 
-- Di kitty dan Ghostty gambarnya tampil asli. Di terminal lain, juga di dalam tmux, tampil sebagai blok berwarna.
-- Gambar dari internet tidak diunduh. Yang tampil hanya keterangannya dan `not downloaded`.
-- Tingginya paling banyak 20 baris (40 kalau file gambarnya sendiri yang dibuka), dan tidak lebih dari jumlah huruf di baris Markdown-nya.
-- File gambar yang berubah di disk dibaca lagi setelah `:e`, atau saat teks baru menyebut file itu.
-- Kalau tidak bisa ditampilkan, alasannya ada di sebelah keterangan. JPEG jenis *progressive* belum didukung.
+End with a key that goes to the next item, such as `j`, so that a count works.
+Playing stops as soon as an edit is refused because the text is a Readout. Macros
+last until you quit.
 
-### Mengganti tombol (`map`)
+## Pictures
 
-Baris `map <MODE> <tombol> <pengganti>` di file config selalu menang atas tombol bawaan:
+PNG and JPEG are shown in three places: a picture you open (`:e photo.png`), a
+line of Markdown with only `![label](photo.png)`, and what an agent sends.
 
-```text
-map INSERT jk <Esc>
-map NORMAL gb :open<Space>blame://{file}<CR>
-```
+- Nothing is downloaded. For a picture on the internet you see its label and
+  `not downloaded`.
+- A picture is at most 20 rows high, or 40 when it is the file itself, and no
+  higher than its line of Markdown has characters.
+- One that changed on the disk is read again after `:e`.
+- When one cannot be shown the reason stands beside the label. Progressive JPEG
+  is not supported yet.
 
-- Mode: `NORMAL`, `INSERT`, `VISUAL`, `V-LINE`, `V-BLOCK`.
-- Nama tombol: `<Esc>` `<CR>` `<Tab>` `<Space>` `<BS>` `<Del>` `<Up>` `<Down>` `<Left>` `<Right>` `<Home>` `<End>` `<PageUp>` `<PageDown>`, `<C-x>` untuk Ctrl, `<C-Space>`, dan `<lt>` untuk karakter `<`.
-
-### Mengganti warna (`color`)
-
-Baris `color <peran> <teks> <latar> [gaya...]` di file config mengganti warna bawaan. Warna adalah nomor palet 256, `-` berarti bawaan terminal, dan gaya adalah `bold`, `dim`, `italic`, `underline`, atau `reverse`:
-
-```text
-color mode_insert 16 114 bold
-color status_place 176 236
-```
-
-| Bagian | Peran |
-| --- | --- |
-| Status bar | `status`, `status_strong` (nama file dan posisi), `status_notice`, `status_place` (branch git) |
-| Mode di status bar | `mode_command`, `mode_insert`, `mode_visual` |
-| Nomor baris | `gutter`, `gutter_current` (baris kursor) |
-| Tanda git | `sign_add`, `sign_change`, `sign_delete` |
-| Kode | `keyword`, `string_lit`, `comment`, `number`, `type_name`, `function`, `diag_error`, `diag_warn` |
-| Markdown | `heading`, `strong`, `code`, `link`, `rule` (garis dan kotak) |
-| Percakapan agent | `mine` (kamu), `theirs` (agent), `faint` (pikiran dan output), `good`, `warn`, `bad` |
-| Lainnya | `selection`, `match`, `cursor`, `border`, `popup`, `popup_selected`, `error` |
-
----
-
-← [Daftar Isi](../guide.md) | Lanjut: [Edit Kode & Pencarian →](code-editing.md)
+Next: [Editing code and searching](code-editing.md)
