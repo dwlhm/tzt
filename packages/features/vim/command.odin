@@ -109,6 +109,13 @@ _action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act) {
 		_operate(e, v, t, start, end, kind)
 	}
 	#partial switch act {
+	case .Append, .Insert_At_Start, .Append_At_End, .Open_Below, .Open_Above, .Paste, .Paste_Before, .Join, .Toggle_Case, .Toggle_Comment:
+		if editor.refuses(e, cursor) {
+			_reset(v)
+			return
+		}
+	}
+	#partial switch act {
 	case .Delete, .Change, .Yank, .Shift_Right, .Shift_Left, .Filter:
 		v.operator, v.op_count, v.count = _operator_of(act), v.count, 0
 		return
@@ -131,7 +138,9 @@ _action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act) {
 		last := layout.lines_from(t.flow, line, count - 1)
 		with(e, v, t, 'c' if act == .Change_Line else 'y', layout.text_start(t.flow, line), layout.text_start(t.flow, last), .Linewise)
 	case .Insert:
-		if d.source.entry != nil do editor.move(d, d.source.entry(d.source_state, d.text, cursor))
+		at := editor.typing_place(d)
+		if editor.refuses(e, at) do break
+		if at != cursor do editor.move(d, at)
 		_set_mode(e, v, .Insert)
 	case .Append:
 		if cursor < line_end(t, line) do editor.move(d, after(t, cursor))

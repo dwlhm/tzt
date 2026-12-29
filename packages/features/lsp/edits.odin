@@ -119,7 +119,7 @@ _handle_code_actions :: proc(s: ^Server, asked: Pending, result: json.Value) {
 		if i > 0 do strings.write_byte(&b, '\n')
 		fmt.sbprintf(&b, "%d  %s", i + 1, it.title)
 	}
-	editor.new_scratch(c.e, "[actions]", {forget = _forget_actions, follow = _follow_actions, dismissable = true}, state, b.buf[:])
+	editor.new_scratch(c.e, "[actions]", {forget = _forget_actions, follow = _follow_actions, dismissable = true}, state, b.buf[:], draft = editor.READOUT)
 }
 
 @(private)

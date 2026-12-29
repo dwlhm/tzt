@@ -291,7 +291,7 @@ _free_choice :: proc(choice: Choice) {
 @(private)
 _complete_from_source :: proc(c: ^Client, d: ^editor.Document) -> bool {
 	if d.source.offers == nil do return false
-	start, offers := d.source.offers(d.source_state, d.text, d.view.cursor)
+	start, offers := d.source.offers(d.source_state, d.text, d.draft, d.view.cursor)
 	if len(offers) == 0 do return false
 	_clear_completion(c)
 	for offer in offers do append(&c.completion.items, Choice{text = strings.clone(offer.text), note = strings.clone(offer.note)})

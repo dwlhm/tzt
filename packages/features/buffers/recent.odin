@@ -184,7 +184,7 @@ _recent_kept :: proc(data: rawptr) {
 		},
 	}
 	text := strings.join(job.files[:], "\n", context.temp_allocator)
-	editor.new_scratch(e, RECENT_NAME, source, nil, transmute([]u8)text)
+	editor.new_scratch(e, RECENT_NAME, source, nil, transmute([]u8)text, draft = editor.READOUT)
 }
 
 @(private)

@@ -52,6 +52,7 @@ Editor :: struct {
 	consent:   Consent,
 	hold:      Hold,
 	mapped:    bool, // the key being pressed is what a map stands for
+	refusals:  u64, // counts them, for who presses keys of its own, see refuses
 	timers:       [dynamic]Timer,
 	timers_armed: u64,
 	lists_shown:  u64, // counts them, for Document.listed
@@ -64,6 +65,7 @@ Document :: struct {
 	path:         string, // "" until it is saved somewhere
 	source:       Source,
 	source_state: rawptr,
+	draft:        int, // where the text of the person starts, see draft.odin; 0: all of it
 	saved:        u64, // the buffer state the outside world has
 	saving:       bool,
 	then_quit:    bool, // when saving is done
@@ -381,7 +383,7 @@ _replace :: proc(old: ^string, text: string) {
 }
 
 modified :: proc(d: ^Document) -> bool {
-	return d.state != d.saved
+	return d.draft != READOUT && d.state != d.saved
 }
 
 // mark_modified makes d count as modified until it is saved, whatever is
@@ -398,29 +400,43 @@ flow :: proc(e: ^Editor, d: ^Document) -> layout.Flow {
 	return _flow_for(e, d, &d.view, cols)
 }
 
-// change edits the document in view and puts the cursor at cursor.
-change :: proc(e: ^Editor, start, end: int, text: ^rope.Node, cursor: int) {
-	change_all(e, {{start, end, text}}, cursor)
+// change edits the document in view for the person and puts the cursor at
+// cursor. It is refused, and returns false, where the text is not a Draft.
+change :: proc(e: ^Editor, start, end: int, text: ^rope.Node, cursor: int) -> bool {
+	return change_all(e, {{start, end, text}}, cursor)
 }
 
-// change_all makes several edits as one step; offsets are those before any
-// of them.
-change_all :: proc(e: ^Editor, edits: []buffer.Edit, cursor: int) {
+// change_all makes several edits as one step, or none of them when one is
+// refused; offsets are those before any of them.
+change_all :: proc(e: ^Editor, edits: []buffer.Edit, cursor: int) -> bool {
 	d := e.current
+	if len(edits) > 0 && refuses(e, edits[0].start) do return false // they are in order
+	line := _kept_line(e, d, edits)
+	defer rope.release(&e.pool, line)
+	edits := edits
+	if line != nil {
+		all := make([]buffer.Edit, len(edits) + 1, context.temp_allocator)
+		copy(all, edits)
+		all[len(edits)] = {rope.length(d.text), rope.length(d.text), line}
+		edits = all
+	}
 	err := buffer.apply(&d.buffer, d.version, edits)
 	assert(err == .None, "editor: edit does not fit the document")
 	move(d, cursor)
 	_notify_change(e, d)
+	return true
 }
 
 // change_document is change_all for any document, in focus or not, when it is
 // not the person at the cursor who edits: the cursors stay with the text they
-// are at. Where that is replaced they keep their line and column.
+// are at. Where that is replaced they keep their line and column. Nothing is
+// refused.
 change_document :: proc(e: ^Editor, d: ^Document, edits: []buffer.Edit) {
 	old := rope.retain(d.text)
 	defer rope.release(&e.pool, old)
 	err := buffer.apply(&d.buffer, d.version, edits)
 	assert(err == .None, "editor: edit does not fit the document")
+	_carry_draft(d, edits)
 	for view in _views(e, d) {
 		view.cursor = _carried(old, d.text, edits, min(view.cursor, rope.length(old)))
 		view.column_known = false
@@ -448,10 +464,10 @@ _carried :: proc(old, new: ^rope.Node, edits: []buffer.Edit, at: int) -> int {
 	return at + grown
 }
 
-insert :: proc(e: ^Editor, start, end: int, text: string) {
+insert :: proc(e: ^Editor, start, end: int, text: string) -> bool {
 	node := rope.from_bytes(&e.pool, transmute([]u8)text)
 	defer rope.release(&e.pool, node)
-	change(e, start, end, node, start + len(text))
+	return change(e, start, end, node, start + len(text))
 }
 
 move :: proc(d: ^Document, offset: int) {
@@ -509,6 +525,7 @@ insert_text :: proc(e: ^Editor, d: ^Document, at: int, text: string) {
 	node := rope.from_bytes(&e.pool, transmute([]u8)text)
 	defer rope.release(&e.pool, node)
 	buffer.extend_at(&d.buffer, at, node)
+	if d.draft != READOUT && at < d.draft do d.draft += len(text)
 	for view in _views(e, d) {
 		if view.cursor >= at do view.cursor += len(text)
 		if view.top > at do view.top += len(text)
@@ -535,8 +552,9 @@ _route :: proc(e: ^Editor, key: keys.Key) {
 // new_scratch opens or refreshes a virtual document with path, sets its text
 // to bytes, marks it unmodified, and shows it. Returns nil if an existing
 // scratch document with path is currently being saved. Without shown a new one
-// waits among the others until somebody shows it.
-new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, bytes: []u8, shown := true) -> ^Document {
+// waits among the others until somebody shows it. draft is where the person can
+// type: everywhere, or with READOUT nowhere.
+new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, bytes: []u8, shown := true, draft := 0) -> ^Document {
 	if path != "" {
 		for d in e.documents do if d.path == path {
 			if d.saving {
@@ -550,6 +568,8 @@ new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, byt
 			assert(err == .None)
 			rope.release(&e.pool, text)
 			d.saved = d.state
+			if draft != 0 do set_draft(d, draft)
+			else do d.draft = 0
 			if d.source.forget != nil do d.source.forget(d.source_state)
 			d.source = source
 			d.source_state = state
@@ -562,7 +582,7 @@ new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, byt
 		}
 	}
 	text := rope.from_bytes(&e.pool, bytes)
-	d := _new_document(e, path, source, state, text)
+	d := _new_document(e, path, source, state, text, draft)
 	if shown do show(e, d)
 	_note_list(e)
 	_fire_open(e, d)
@@ -639,11 +659,12 @@ _free_document :: proc(d: ^Document) {
 
 // _new_document takes ownership of text and state.
 @(private)
-_new_document :: proc(e: ^Editor, path: string, source: Source, state: rawptr, text: ^rope.Node) -> ^Document {
+_new_document :: proc(e: ^Editor, path: string, source: Source, state: rawptr, text: ^rope.Node, draft := 0) -> ^Document {
+	assert(_valid_draft(text, draft), "editor: a draft must start at a line")
 	d := new(Document)
 	e.documents_made += 1
 	d.id = e.documents_made
-	d.path, d.source, d.source_state = strings.clone(path), source, state
+	d.path, d.source, d.source_state, d.draft = strings.clone(path), source, state, draft
 	buffer.init(&d.buffer, &e.pool, text)
 	move(d, layout.text_start({text = text, width = 1, margin = source.margin}, 0))
 	append(&e.documents, d)

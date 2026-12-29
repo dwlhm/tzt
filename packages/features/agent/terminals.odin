@@ -484,10 +484,7 @@ _cmd_terminal :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: boo
 	if term.over do fmt.sbprintf(&b, "\n%s\n", _exit_words(term))
 	sheet := new(Sheet)
 	sheet.cwd = strings.clone(term.cwd)
-	d := editor.new_scratch(e, fmt.tprintf("%s/terminal/%d", _root(term.talk).path, term.number), {
-		follow = _follow_sheet, forget = _forget_sheet, dismissable = true,
-		parent = proc(state: rawptr, _: string) -> string {return (^Sheet)(state).cwd},
-	}, sheet, b.buf[:])
+	d := _open_sheet(e, fmt.tprintf("%s/terminal/%d", _root(term.talk).path, term.number), sheet, b.buf[:])
 	if d == nil do return
 	term.document = d.id
 	d.bare, d.growing = true, !term.over

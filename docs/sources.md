@@ -65,7 +65,7 @@ follow <0-based-line> <target-path-or-uri> [<0-based-target-line> [<0-based-byte
 
 - **`parent`**: where `-` navigates.
 - **`message`**: text shown on the status line after loading/saving.
-- **`readonly`**: rejects `:w` on this buffer.
+- **`readonly`**: the text cannot be edited, and `:w` without a name is refused.
 - **`follow`**: maps a 0-based line in the buffer to a file path or URI opened
   on `Enter`. After it may come a 0-based line number, and after that the byte
   in that line where the cursor goes. Without the byte it goes to the start of

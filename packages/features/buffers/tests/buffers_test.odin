@@ -57,6 +57,15 @@ ls_lists_buffers_and_enter_switches :: proc(t: ^testing.T) {
 	testkit.press(&k, "ggj\r")
 	testing.expect(t, k.e.current == d1)
 	testing.expect_value(t, testkit.text(&k), "alpha\n")
+
+	// A key pressed by accident changes nothing, so Esc still closes it.
+	testkit.press(&k, ":ls\r")
+	got = testkit.text(&k)
+	testkit.press(&k, "ggxdd")
+	testing.expect_value(t, testkit.text(&k), got)
+	testing.expect(t, strings.contains(testkit.row(&k, k.e.display.rows - 2), "[readout]"), testkit.row(&k, k.e.display.rows - 2))
+	testkit.press(&k, "\x1b")
+	testing.expect(t, k.e.current == d1)
 }
 
 @(test)

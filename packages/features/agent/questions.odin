@@ -153,11 +153,16 @@ _cmd_question :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		sheet.lines[i] = strings.clone(option.line)
 		fmt.sbprintf(&b, "  %s\n", option.line)
 	}
-	d := editor.new_scratch(e, _question_path(q), {
+	if d := _open_sheet(e, _question_path(q), sheet, b.buf[:]); d != nil do q.document = d.id
+}
+
+// _open_sheet shows text with sheet, which it owns from then on.
+@(private)
+_open_sheet :: proc(e: ^editor.Editor, path: string, sheet: ^Sheet, text: []u8) -> ^editor.Document {
+	return editor.new_scratch(e, path, {
 		follow = _follow_sheet, forget = _forget_sheet, dismissable = true,
 		parent = proc(state: rawptr, _: string) -> string {return (^Sheet)(state).cwd},
-	}, sheet, b.buf[:])
-	if d != nil do q.document = d.id
+	}, sheet, text, draft = editor.READOUT)
 }
 
 @(private)

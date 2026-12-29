@@ -7,7 +7,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:slice"
-import "core:strconv"
 import "core:strings"
 import "core:sys/posix"
 import "core:unicode/utf8"
@@ -73,7 +72,7 @@ _show_list :: proc(e: ^editor.Editor, title: string, list: ^List) -> bool {
 	state := new_clone(List_State{list.places})
 	list.places = {}
 	source := editor.Source{forget = _forget_places, follow = _follow_place, dismissable = true, list = true}
-	shown := editor.new_scratch(e, title, source, state, list.text.buf[:]) != nil
+	shown := editor.new_scratch(e, title, source, state, list.text.buf[:], draft = editor.READOUT) != nil
 	_free_list(list)
 	return shown
 }
@@ -87,26 +86,11 @@ _forget_places :: proc(raw: rawptr) {
 }
 
 @(private)
-_follow_place :: proc(raw: rawptr, _: string, line: string, number: int) -> editor.Follow_Target {
+_follow_place :: proc(raw: rawptr, _, _: string, number: int) -> editor.Follow_Target {
 	state := (^List_State)(raw)
-	if state == nil do return {}
-	target :: proc(place: Place) -> editor.Follow_Target {
-		return {path = place.path, line = place.at.line, column = place.column}
-	}
-	if number < len(state.places) && _names(line, state.places[number]) do return target(state.places[number])
-	// Lines were deleted or moved.
-	for place in state.places do if _names(line, place) do return target(place)
-	return {}
-}
-
-@(private)
-_names :: proc(line: string, place: Place) -> bool {
-	if !strings.has_prefix(line, place.name) do return false
-	rest := line[len(place.name):]
-	if !strings.has_prefix(rest, ":") do return false
-	number, _, _ := strings.partition(rest[1:], ":")
-	n, ok := strconv.parse_int(number, 10)
-	return ok && n == place.at.line + 1
+	if state == nil || number >= len(state.places) do return {}
+	place := state.places[number]
+	return {path = place.path, line = place.at.line, column = place.column}
 }
 
 @(private)
@@ -461,7 +445,7 @@ _show_hover :: proc(s: ^Server, asked: Pending, result: json.Value) {
 	case text == "":
 		editor.say(c.e, "No hover info")
 	case strings.contains_rune(text, '\n'):
-		editor.new_scratch(c.e, "[hover]", {}, nil, transmute([]u8)text)
+		editor.new_scratch(c.e, "[hover]", {}, nil, transmute([]u8)text, draft = editor.READOUT)
 	case:
 		editor.say(c.e, "%s", text)
 	}

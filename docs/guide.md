@@ -1,7 +1,12 @@
 # Panduan Menggunakan `tzt`
 
 `tzt` adalah text editor terminal bergaya Vim yang cepat dan ringan.
-Satu prinsip utamanya: **semuanya adalah teks di dalam buffer**—file kode, folder (`-`), status Git (`gs`), riwayat commit (`gh`), dan daftar buffer (`:ls`) semuanya bisa kamu navigasi dan edit dengan tombol yang sama.
+Satu prinsip utamanya: **semuanya adalah teks di dalam buffer**—file kode, folder (`-`), status Git (`gs`), riwayat commit (`gh`), dan daftar buffer (`:ls`) semuanya bisa kamu navigasi dengan tombol yang sama.
+
+Isi sebuah buffer ada dua macam:
+
+- **Draft**: teks milikmu. Bisa diedit, dan `:w` menjalankannya. Contohnya file, folder, status Git, dan prompt agent.
+- **Readout**: teks milik program. Bisa dibaca, dicari, disalin, dan di-`Enter`, tapi tidak bisa diedit. Contohnya diff, riwayat commit, `:ls`, dan riwayat percakapan agent. Status line menampilkan `[readout]` kalau seluruh buffer begitu. `:w <nama>` menyimpan salinannya sebagai file biasa.
 
 ## Daftar Panduan (Baca Berurutan untuk Pemula)
 

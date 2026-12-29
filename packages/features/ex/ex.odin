@@ -298,8 +298,7 @@ _substitute :: proc(e: ^editor.Editor, spec: string, whole: bool) {
 		append(&nodes, node)
 		append(&edits, buffer.Edit{edit_start, edit_end, node})
 	}
-	editor.change_all(e, edits[:], d.view.cursor)
-	editor.say(e, "%d substitutions on %d lines", count, lines)
+	if editor.change_all(e, edits[:], d.view.cursor) do editor.say(e, "%d substitutions on %d lines", count, lines)
 }
 
 @(private)
@@ -470,6 +469,7 @@ _cmd_read :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
 		return
 	}
 	d := e.current
+	if editor.refuses(e, d.view.cursor) do return
 	line := rope.line_of(d.text, d.view.cursor)
 	at := rope.line_start(d.text, line + 1)
 	_start_shell(e, cmd, .Read, d, d.version, at, at)
@@ -487,6 +487,7 @@ _cmd_shell_filter :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bo
 		editor.fail(e, "Bad filter command")
 		return
 	}
+	if editor.refuses(e, start) do return
 	_start_shell(e, cmd, .Filter, d, d.version, start, end)
 }
 
@@ -540,7 +541,7 @@ _shell_done :: proc(data: rawptr) {
 			if len(buf) > 0 && buf[len(buf) - 1] != '\n' do append(&buf, '\n')
 			append(&buf, ..job.result.stderr)
 		}
-		editor.new_scratch(e, "[shell]", {dismissable = true}, nil, buf[:])
+		editor.new_scratch(e, "[shell]", {dismissable = true}, nil, buf[:], draft = editor.READOUT)
 		if job.result.exit_code != 0 {
 			editor.fail(e, "Exit %d: %s", job.result.exit_code, job.cmd)
 		} else {

@@ -82,6 +82,19 @@ _release_held :: proc(e: ^Editor) {
 	}
 }
 
+// _drop_mapped drops what is left of the map or macro that comes next. The
+// keys that were typed after it stay.
+@(private)
+_drop_mapped :: proc(e: ^Editor) {
+	count := 0
+	for count < len(e.hold.keys) && e.hold.keys[count].mapped {
+		delete(e.hold.keys[count].text)
+		count += 1
+	}
+	remove_range(&e.hold.keys, 0, count)
+	e.hold.front = 0
+}
+
 @(private)
 _drop_held :: proc(e: ^Editor) {
 	for key in e.hold.keys do delete(key.text)

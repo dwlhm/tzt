@@ -244,7 +244,7 @@ _parent_cwd :: proc(t: ^Talk) -> string {
 _open_child :: proc(t: ^Talk, kept := true) {
 	c := t.child
 	area := new(Area)
-	area.name, area.at = strings.clone(c.root.name), -1
+	area.name = strings.clone(c.root.name)
 	area.cwd = strings.clone(_parent_cwd(t))
 	head := fmt.tprintf(
 		"%s%s%s\nIt is a subagent: it gets its work from %s and takes no prompts. :agent-cancel stops it, if it can be stopped.\n%s\n",
@@ -252,12 +252,12 @@ _open_child :: proc(t: ^Talk, kept := true) {
 	)
 	d := editor.new_scratch(t.a.e, t.path, {forget = _forget_area, parent = proc(state: rawptr, _: string) -> string {
 		return (^Area)(state).cwd
-	}, follow = _follow_line, block = _block}, area, transmute([]u8)head, shown = false)
+	}, follow = _follow_line, block = _block}, area, transmute([]u8)head, shown = false, draft = editor.READOUT)
 	t.area, t.document = area, d.id
 	d.bare, d.measure = true, MEASURE
 	_start_part(&area.page, d, .Intro)
 	area.page.parts[0].start = 0
-	t.touched, t.at_start, t.voice, t.fresh = d.state, true, .None, false
+	t.at_start, t.voice, t.fresh = true, .None, false
 	t.replay.any = true
 	editor.move(d, rope.length(d.text))
 }

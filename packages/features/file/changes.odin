@@ -135,7 +135,7 @@ _compare_done :: proc(data: rawptr) {
 	state := new_clone(Changes{strings.clone(job.path), job.rows})
 	job.rows = nil
 	source := editor.Source{forget = _forget_changes, follow = _follow_changes, parent = _parent_changes, dismissable = true}
-	d := editor.new_scratch(e, fmt.tprintf("%s%s", CHANGES, job.path), source, state, job.out.buf[:])
+	d := editor.new_scratch(e, fmt.tprintf("%s%s", CHANGES, job.path), source, state, job.out.buf[:], draft = editor.READOUT)
 	if d == nil do return
 
 	spans := make([dynamic]editor.Span, context.temp_allocator)

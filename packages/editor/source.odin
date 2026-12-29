@@ -40,12 +40,12 @@ Source :: struct {
 	// The lines that a fold at line hides, for a text whose blocks only the
 	// source knows. nil: they are found in the text.
 	block:       proc(state: rawptr, text: ^rope.Node, line: int) -> (range: Line_Range, ok: bool),
-	// Where typing starts when it is asked for at cursor, for a text that has a
-	// place of its own for it. nil: at cursor.
-	entry:       proc(state: rawptr, text: ^rope.Node, cursor: int) -> int,
+	// Where typing starts when it is asked for at cursor, which is in the Draft
+	// that starts at draft. nil: at cursor.
+	entry:       proc(state: rawptr, text: ^rope.Node, draft, cursor: int) -> int,
 	// What the text from start to cursor can become, in temporary memory. nil,
 	// or no offers: it is completed as any text.
-	offers:      proc(state: rawptr, text: ^rope.Node, cursor: int) -> (start: int, offers: []Offer),
+	offers:      proc(state: rawptr, text: ^rope.Node, draft, cursor: int) -> (start: int, offers: []Offer),
 }
 
 Offer :: struct {
@@ -63,6 +63,7 @@ Loaded :: struct {
 	pool:    rope.Pool, // for building text
 	text:    ^rope.Node,
 	state:   rawptr,
+	draft:   int, // READOUT: nobody can edit it
 	message: string, // allocated; may be ""
 	absent:  bool, // there is nothing at the path yet
 	before:  rawptr, // from carry; a load that keeps it sets this to nil, else it goes to forget
@@ -78,6 +79,7 @@ Save_Status :: enum {
 Save :: struct {
 	path:    string,
 	text:    ^rope.Node,
+	draft:   int, // where in text the Draft starts; save sets that of fresh
 	state:   rawptr, // nil: this path was never loaded; replaced by save
 	force:   bool,
 	agreed:  string, // the plan the person said yes to
@@ -256,6 +258,10 @@ save :: proc(e: ^Editor, path := "", force := false, quit := false) {
 		fail(e, "Cannot save this document")
 		return
 	}
+	if target == d.path && d.draft == READOUT {
+		fail(e, "This is read-only%s: there is no Draft to save", " while it is written" if d.growing else "")
+		return
+	}
 	_start_save(e, d, source, target, "", force, state)
 	if path != "" && d.path != "" && target != d.path do delete(target)
 	d.then_quit = quit && d.saving
@@ -355,7 +361,7 @@ _load_done :: proc(data: rawptr) {
 	case job.loaded.absent:
 		result = .Missing
 	case:
-		d = _new_document(e, job.path, job.source, job.loaded.state, job.loaded.text)
+		d = _new_document(e, job.path, job.source, job.loaded.state, job.loaded.text, job.loaded.draft)
 		job.loaded.state, job.loaded.text = nil, nil
 		_fire_open(e, d)
 	}
@@ -381,6 +387,7 @@ _open_done :: proc(data: rawptr) {
 			return
 		}
 		buffer.keep_redo(&d.buffer)
+		d.draft = job.loaded.draft
 		_renew(e, d, job.loaded.text)
 		if d.source.forget != nil do d.source.forget(d.source_state)
 		d.source, d.source_state = job.source, job.loaded.state
@@ -393,7 +400,7 @@ _open_done :: proc(data: rawptr) {
 		_go_to_line(e, d, job.line, job.column)
 		return
 	} else {
-		opened = _new_document(e, job.path, job.source, job.loaded.state, job.loaded.text)
+		opened = _new_document(e, job.path, job.source, job.loaded.state, job.loaded.text, job.loaded.draft)
 		job.loaded.state, job.loaded.text = nil, nil
 		show(e, opened)
 		_go_to_line(e, opened, job.line, job.column)
@@ -431,6 +438,7 @@ _renew_part :: proc(e: ^Editor, d: ^Document, edit: buffer.Edit) {
 	buffer.group_end(&d.buffer)
 	err := buffer.apply(&d.buffer, d.version, {edit})
 	assert(err == .None)
+	if d.draft != 0 do set_draft(d, d.draft)
 	if typing do buffer.group_begin(&d.buffer)
 	d.saved = d.state
 
@@ -581,7 +589,12 @@ _reload_done :: proc(data: rawptr) {
 		result = .Edited
 	}
 	state := job.loaded.state
+	if !job.check && result == .Unchanged && d.draft != job.loaded.draft {
+		if job.loaded.draft != 0 do set_draft(d, job.loaded.draft)
+		else do d.draft = 0
+	}
 	if result == .Reloaded {
+		d.draft = job.loaded.draft
 		buffer.keep_redo(&d.buffer)
 		part := rope.slice(&e.pool, job.loaded.text, job.start, job.new_end)
 		_renew_part(e, d, {job.start, job.end, part})
@@ -644,7 +657,7 @@ _start_save :: proc(e: ^Editor, d: ^Document, source: Source, path, agreed: stri
 	job.e, job.document, job.source = e, d, source
 	job.path = strings.clone(path)
 	job.agreed = strings.clone(agreed)
-	job.text = rope.retain(d.text)
+	job.text, job.draft = rope.retain(d.text), d.draft
 	job.state, job.force = state, force
 	unsaved := make([dynamic]string)
 	for other in e.documents do if other != d && other.path != "" && modified(other) do append(&unsaved, strings.clone(other.path))
@@ -698,6 +711,7 @@ _save_done :: proc(data: rawptr) {
 			d.path = strings.clone(job.path)
 			d.source = job.source
 			d.source_state = job.state
+			if d.draft != 0 do set_draft(d, 0) // a file of the person's own now
 		case .Failed:
 			if job.state != nil && job.source.forget != nil do job.source.forget(job.state)
 		case .Needs_Consent:
@@ -723,7 +737,10 @@ _save_done :: proc(data: rawptr) {
 	case .Saved:
 		d.saves += 1
 		d.saved = job.content
-		if job.renewed && d.version == job.version do _renew(e, d, job.fresh)
+		if job.renewed && d.version == job.version {
+			d.draft = job.draft
+			_renew(e, d, job.fresh)
+		}
 		say(e, "%s", job.message)
 		_fire_save(e, d)
 		if then_quit do quit(e, false)

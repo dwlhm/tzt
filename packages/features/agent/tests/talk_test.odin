@@ -67,8 +67,12 @@ nothing_is_sent_by_accident :: proc(t: ^testing.T) {
 	testkit.write(t, s.dir, "a.txt", "a\n")
 	testkit.open(&s, "a.txt")
 	testkit.press(&s, "ihey \x1b")
-	// The history was edited, so the last marker counts.
-	testkit.send(&s, ":agent\rGoask\x1bggdd:w\r")
+	testkit.send(&s, ":agent\rGoask\x1b")
+	before := words(talk(&s))
+	testkit.send(&s, "ggdd")
+	has(&s, s.e.message.text, "read-only")
+	testing.expect_value(t, words(talk(&s)), before)
+	testkit.send(&s, ":w\r")
 	testkit.wait_until(&s, proc(k: ^testkit.Kit) -> bool {return k.e.consent.active})
 	testing.expect(t, s.e.consent.active, "a file with unsaved changes is named")
 	testing.expect_value(t, logged(&s), "<none>")
@@ -80,8 +84,12 @@ nothing_is_sent_by_accident :: proc(t: ^testing.T) {
 	over(&s)
 	has(&s, logged(&s), `"text": "Open in the editor: a.txt:1\n\n\nask"`)
 
-	testkit.send(&s, "ggdG:w\r")
-	till_says(&s, "is gone")
+	// What was sent is history: it stays, and undo does not bring it back.
+	sent := words(talk(&s))
+	testkit.send(&s, "uuggdG")
+	testing.expect_value(t, words(talk(&s)), sent)
+	testkit.send(&s, ":w\r")
+	till_says(&s, "nothing to send")
 	testing.expect_value(t, strings.count(logged(&s), "session/prompt"), 1)
 }
 
@@ -121,7 +129,7 @@ def turn(text):
 	d := talk(&s)
 	testkit.send(&s, "ggi")
 	testing.expect_value(t, d.view.cursor, 0) // there is no prompt now
-	testkit.send(&s, "\x1b")
+	testing.expect(t, s.e.mode != editor.INSERT)
 	tell(&s, "go")
 	over(&s)
 	testkit.send(&s, "ggisecond")
@@ -129,11 +137,56 @@ def turn(text):
 	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nsecond\n"), words(d))
 	testkit.send(&s, "\x1b0ithe \x1b") // in the prompt it is as anywhere
 	testing.expect(t, strings.has_suffix(words(d), "=== you ===\nthe second\n"), words(d))
-	// The history can still be edited, and without a marker there is no prompt.
-	testkit.send(&s, "gg0aX\x1b")
-	testing.expect(t, strings.has_prefix(words(d), "dX"), words(d))
-	testkit.send(&s, "ggdGithere\x1b")
-	testing.expect_value(t, words(d), "there")
+	before := words(d)
+	testkit.send(&s, "gg0aX\x1bggdG")
+	testing.expect_value(t, words(d), before)
+}
+
+// The dot types a prompt again. In a question that is refused, and what is left
+// of it, with its Enter, must not answer.
+@(test)
+a_dot_answers_no_question :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-dot", `
+def turn(text):
+    got = permit({"toolCallId": "1", "title": "rm -rf build"}, "allow_once", "reject_once")
+    say(json.dumps(got["outcome"]) + "\n")
+    return "end_turn"
+`)
+	defer end(&s)
+	say(&s, "please clean\rall of it")
+	till(&s, "? question 1: ")
+	testkit.send(&s, "\x07p")
+	till_shown(&s, "agent://demo/question/1")
+	testkit.send(&s, "Gk.")
+	testing.expect_value(t, s.e.current.path, "agent://demo/question/1")
+	testing.expect_value(t, len(s.features.agent.questions), 1)
+	testkit.send(&s, "j\r") // the person does: no
+	over(&s)
+	has(&s, words(talk(&s)), "reject_once")
+	has_not(&s, words(talk(&s)), "allow_once")
+}
+
+// Who started to type before the prompt was gone goes on in the next one.
+@(test)
+typing_goes_on_in_the_next_prompt :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-typing", `
+def turn(text):
+    say("one\n"); until("go")
+    return "end_turn"
+`)
+	defer end(&s)
+	testkit.send(&s, ":agent\rGoask\x1b:w\ri")
+	till(&s, "one\n")
+	testing.expect_value(t, s.e.mode, editor.INSERT)
+	testkit.send(&s, "x")
+	has(&s, s.e.message.text, "read-only")
+	tell(&s, "go")
+	over(&s)
+	testkit.send(&s, "next")
+	d := talk(&s)
+	testing.expect_value(t, strings.trim_space(words(d)[d.draft:]), "next")
 }
 
 @(test)
@@ -216,16 +269,17 @@ def turn(text):
 	tell(&s, "go")
 	till(&s, "two\n")
 	testing.expect_value(t, d.view.cursor, 0)
-	testkit.send(&s, "Gotyped")
+	testkit.send(&s, "gg0lGotyped\x1b") // there is nowhere to type now
+	has_not(&s, words(d), "typed")
+	testkit.send(&s, "ggj")
 	at := d.view.cursor
 	tell(&s, "more")
 	till(&s, "three\n")
 	testing.expect_value(t, d.view.cursor, at)
-	testkit.send(&s, "\x1b:w\r")
-	till_says(&s, "still at work")
+	testkit.send(&s, ":w\r")
+	till_says(&s, "read-only while it is written")
 	tell(&s, "end")
 	over(&s)
-	has(&s, words(d), "[what was typed above while demo answered was not sent]")
 	testing.expect_value(t, strings.count(logged(&s), "session/prompt"), 1)
 }
 

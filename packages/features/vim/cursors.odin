@@ -150,8 +150,7 @@ _many_type :: proc(e: ^editor.Editor, v: ^Vim, carets: []Caret, typings: []Typin
 		grown += len(typing.text) - (typing.end - typing.start)
 		if item.index == len(items) - 1 do main = i
 	}
-	_apply_typing(e, ordered, main)
-	_set_carets(e, v, carets)
+	if _apply_typing(e, ordered, main) do _set_carets(e, v, carets)
 }
 
 // _cursor_key is Ctrl-n, or q and Q while there are several cursors.
@@ -385,7 +384,7 @@ _many_act :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act, c: rune = 0) -
 			}
 			if ok do start, end, kind = _reached(t, caret.at, m)
 		}
-		extents[i] = _extent(v, t, operator, start, end, kind)
+		extents[i] = _extent(v, t, operator, start, end, kind, e.current.draft)
 	}
 	if operator == 0 {
 		_set_carets(e, v, carets)
@@ -404,6 +403,10 @@ _many_operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, operator: rune, care
 	text := t.flow.text
 	sorted := slice.clone(extents, context.temp_allocator)
 	slice.sort_by(sorted, proc(a, b: Extent) -> bool {return a.start < b.start})
+	if operator != 'y' && editor.refuses(e, sorted[0].start) {
+		_reset(v)
+		return
+	}
 	newline := rope.from_bytes(v.pool, {'\n'})
 	defer rope.release(v.pool, newline)
 	linewise := true
@@ -440,6 +443,12 @@ _many_operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, operator: rune, care
 
 @(private)
 _many_insert :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, carets: []Caret, act: Act) {
+	topmost := max(int)
+	for caret in carets do topmost = min(topmost, caret.at, caret.anchor if v.mode == .Visual else caret.at)
+	if editor.refuses(e, topmost) {
+		_reset(v)
+		return
+	}
 	for &caret in carets {
 		line := line_of(t, caret.at)
 		stop := line_end(t, line)

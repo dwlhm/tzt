@@ -108,7 +108,6 @@ Talk :: struct {
 	shortened: Compaction,
 	voice:     Voice,
 	at_start:  bool, // the text ends with a line break
-	touched:   u64, // the state of the document when the turn began
 	next:      [dynamic]string, // for the next prompt
 	late:      strings.Builder, // said while no turn ran
 	files:     [dynamic]^File_Request,
@@ -438,14 +437,14 @@ _new_talk :: proc(a: ^Agent, agent: string) -> ^Talk {
 	t.cwd = strings.clone(real)
 	t.snapshot = new(Snapshot)
 	t.area = new(Area)
-	t.area.name, t.area.at = strings.clone(t.name), -1
+	t.area.name = strings.clone(t.name)
 	head := fmt.tprintf(
 		"%s works in %s\n:w sends what is below the last \"%s\". :agent-cancel stops an answer, :bd ends the agent.\n",
 		t.name, t.cwd, MARKER,
 	)
 	d := editor.new_scratch(a.e, t.path, {save = _save_prompt, forget = _forget_area, parent = proc(state: rawptr, _: string) -> string {
 		return (^Area)(state).cwd
-	}, follow = _follow_line, block = _block, entry = _entry, offers = _find_offers}, t.area, transmute([]u8)head)
+	}, follow = _follow_line, block = _block, entry = _entry, offers = _find_offers}, t.area, transmute([]u8)head, draft = editor.READOUT)
 	t.area.cwd = strings.clone(real)
 	t.document = d.id
 	d.bare, d.measure = true, MEASURE
@@ -628,9 +627,6 @@ _on_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
 	if t := _shown_in(a, d); t != nil {
 		_show_page(t, d)
-		if _occupied(t) && d.state != t.touched && e.current == d {
-			editor.say(e, "%s is still %s: what is typed now is not sent", t.name, "answering" if _turn(t) != nil else "loading")
-		}
 		return
 	}
 	if state := _review_of(d); state != nil do _color_review(e, d)

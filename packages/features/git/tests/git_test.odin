@@ -271,6 +271,10 @@ diff_hunk_follow_and_parent :: proc(t: ^testing.T) {
 	// Jump from the '+line 3 changed' line in diff directly to hello.txt line 3 (0-based 2).
 	added_row := find_line(testkit.text(&k), "+line 3 changed")
 	testing.expect(t, added_row >= 0, "added line in diff")
+	// Nothing can be deleted above it, which would lead it elsewhere.
+	testkit.press(&k, "ggdd")
+	testing.expect(t, k.e.message.error, "a diff is read-only")
+	testing.expect_value(t, find_line(testkit.text(&k), "+line 3 changed"), added_row)
 	editor.move(k.e.current, rope.line_start(k.e.current.text, added_row))
 	testkit.press(&k, "\r")
 	testing.expect_value(t, k.e.current.path, fmt.tprintf("%s/hello.txt", repo))

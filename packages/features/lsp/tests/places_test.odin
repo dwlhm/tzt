@@ -40,8 +40,8 @@ answers["textDocument/references"] = lambda p: [
 	testing.expect_value(t, k.e.message.text, "6 references, 2 more are in no file")
 	testing.expect(t, k.e.current.source.list)
 
-	// Enter follows, also after lines were deleted.
-	testkit.send(&k, "jdd\r")
+	// Enter follows, and no line can go away under it.
+	testkit.send(&k, "jddj\r")
 	testing.expect_value(t, k.e.current.path, fmt.tprintf("%s/a.odin", dir))
 	testing.expect_value(t, cursor(&k)[0], 1)
 	testing.expect(t, strings.contains(testkit.text(&k), "// name"), "what was not saved is still there")

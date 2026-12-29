@@ -127,25 +127,26 @@ output_folds_and_opens :: proc(t: ^testing.T) {
 	has(&s, s.e.message.text, "No block")
 }
 
-// The person may change the history. Each part keeps its form, and whatever is
-// done, the prompt below it still goes out.
+// Whatever is done, the history stays as it is, also what looks like a marker
+// in it, and the prompt below it still goes out.
 @(test)
-history_can_be_edited :: proc(t: ^testing.T) {
+history_cannot_be_edited :: proc(t: ^testing.T) {
 	s: Stage
 	answered(t, &s, "agent-history")
 	defer end(&s)
-	testkit.send(&s, "Onew\x1b/look\rO\x1b/Head\rcwTail\x1bgg")
-	got := screen(&s)
-	has(&s, got, "\n━━ 🤖 demo ━━━━")
-	has(&s, got, "\n  Tail\n  ─────")
-	has(&s, got, "\n  🔧 Run tests ✗ failed\n")
+	d := talk(&s)
+	history := words(d)[:d.draft]
+	testing.expect(t, strings.has_suffix(history, "\n=== you ===\n"), history)
 
 	KEYS := []string{"dd", "dj", "d2k", "x", "J", "p", "P", "yyp", "Onew\x1b", "o# x\x1b", "u", "u", "\x12", "dG", "gg", "G", "jjj", "kkk", "5j", "za", "zR", "i|\x1b", "~", "ggdG"}
 	for _ in 0 ..< 400 {
 		testkit.send(&s, rand.choice(KEYS))
 		editor.draw(&s.e)
 	}
-	testkit.send(&s, "\x1bggdGi=== you ===\r\ragain\x1bggO\x1b:w\r")
+	testing.expect_value(t, words(d)[:d.draft], history)
+	testkit.send(&s, "\x1b")
+	editor.move(d, d.draft)
+	testkit.send(&s, "dGiagain\x1b:w\r")
 	till_true(&s, proc(s: ^Stage, text: string) -> bool {return strings.contains(logged(s), text)}, `"text": "again"`)
 	over(&s)
 	testkit.send(&s, "gg")

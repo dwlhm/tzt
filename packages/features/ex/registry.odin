@@ -120,5 +120,5 @@ _show_rows :: proc(e: ^editor.Editor, name: string, rows: ^[dynamic]Row) {
 			return {}
 		},
 	}
-	editor.new_scratch(e, name, source, rows, b.buf[:])
+	editor.new_scratch(e, name, source, rows, b.buf[:], draft = editor.READOUT)
 }

@@ -99,12 +99,13 @@ _clipboard_came :: proc(e: ^editor.Editor, data: rawptr, text: string) {
 	rope.release(v.pool, v.system.node)
 	v.system = {rope.from_bytes(v.pool, transmute([]u8)lines), strings.has_suffix(lines, "\n")}
 
+	before := e.current.version
 	v.count, v.reg_name, v.asked.came = asked.count, '+', true
 	t := text_of(e)
 	if _is_visual(v) do _visual_action(e, v, &t, asked.act, 0)
 	else do _action(e, v, &t, asked.act)
 	v.asked.came = false
-	v.changed, v.only_now = true, asked.only_now
+	v.changed, v.only_now = e.current.version != before, asked.only_now
 	_finish(v)
 }
 
@@ -148,7 +149,7 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 		line := line_of(t, d.view.cursor)
 		at := d.view.cursor
 		if below && at < line_end(t, line) do at = after(t, at)
-		editor.change(e, at, at, pasted, at)
+		if !editor.change(e, at, at, pasted, at) do return
 		if rope.line_count(pasted) == 1 do editor.move(d, glyph.prev(d.text, at + rope.length(pasted)))
 		return
 	}
@@ -164,7 +165,7 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 		rope.release(v.pool, pasted)
 		pasted = trimmed
 	}
-	editor.change(e, at, at, pasted, at)
+	if !editor.change(e, at, at, pasted, at) do return
 	now := text_of(e)
 	editor.move(d, first_nonblank(&now, min(line, layout.last_line(d.text))))
 }

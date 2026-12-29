@@ -116,6 +116,13 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act, c: rune) 
 		return
 	}
 	#partial switch act {
+	case .Surround, .Toggle_Comment, .Join, .Toggle_Case, .Paste:
+		if editor.refuses(e, start) {
+			_reset(v)
+			return
+		}
+	}
+	#partial switch act {
 	case .Surround:
 		_reset(v)
 		v.waiting = .Surround_With
@@ -190,6 +197,7 @@ _block_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act, c: rune) -
 	block := _block(e, v, t)
 	if !_few_lines(e, block.first, block.last) do return true
 	corner, _ := _block_range(t, block, block.first)
+	if act != .Yank && editor.refuses(e, corner) do return true
 	if act == .Insert_At_Start {
 		editor.move(d, corner)
 		_set_mode(e, v, .Insert)

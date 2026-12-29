@@ -49,7 +49,7 @@ take one of them, the conversation says so and goes on without it.
 | `Ctrl-g g`, `:agent [name]` | Open the conversation, and name the file you come from in the prompt. When there are several to choose from, the list opens; with a name, the one with that agent that you used last |
 | `Ctrl-g l`, `:agent-list` | List all conversations |
 | `Ctrl-g n`, `:agent-new [name]` | Start another conversation beside the ones there are |
-| `i` (in the conversation) | Above the prompt: go to the end of the prompt and type there. In the prompt it is as anywhere; `a`, `o` and `c` still edit the history |
+| `i` (in the conversation) | Above the prompt: go to the end of the prompt and type there. In the prompt it is as anywhere. The history itself is read-only |
 | `:w` (in the conversation) | Send the prompt |
 | `/` (first in the prompt) | Choose one of the agent's own commands and skills |
 | `Ctrl-g m`, `:agent-set` | Choose the model, how long it thinks, and the mode |
@@ -162,10 +162,11 @@ there is nothing after the command.
 ## What is sent
 
 Only the text below the last line `=== you ===` is sent. What is above it is
-history: you may edit it, but it goes nowhere. `:agent-send` sends nothing
-either. It writes its text into the prompt, with the path and the lines, where
-you can read and change it before `:w`. Used while the agent answers, it waits
-for the next prompt.
+history, also the prompts you sent: you can read, search and copy it, but not
+change it. While the agent answers there is no prompt, so there is nothing to
+type in. `:agent-send` sends nothing either. It writes its text into the prompt,
+with the path and the lines, where you can read and change it before `:w`. Used
+while the agent answers, it waits for the next prompt.
 
 `:agent` from a file puts one line at the top of the prompt, so that you can say
 "this file": `Open in the editor: src/main.odin:12`. The number is the line of

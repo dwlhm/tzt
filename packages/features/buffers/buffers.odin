@@ -61,22 +61,6 @@ follow :: proc(state: rawptr, _: string, line: string, _: int) -> editor.Follow_
 }
 
 @(private)
-list :: proc(e: ^editor.Editor, _: rawptr, _: string, _: bool) {
-	editor.new_scratch(e, BUFFER_NAME, {}, nil, nil)
-	state := new(List_State)
-	state.e = e
-	b := strings.builder_make(context.temp_allocator)
-	for doc, i in e.documents {
-		append(&state.docs, doc.id)
-		name := doc.path if doc.path != "" else "[new]"
-		mod := " [+]" if editor.modified(doc) else ""
-		if i > 0 do strings.write_byte(&b, '\n')
-		fmt.sbprintf(&b, "%d  %s%s", i + 1, name, mod)
-	}
-	editor.new_scratch(e, BUFFER_NAME, {forget = forget, follow = follow, dismissable = true}, state, b.buf[:])
-}
-
-@(private)
 switch_to :: proc(e: ^editor.Editor, _: rawptr, arguments: string, _: bool) {
 	arg := strings.trim_space(arguments)
 	if arg == "" {
@@ -101,6 +85,22 @@ close :: proc(e: ^editor.Editor, _: rawptr, arguments: string, force: bool) {
 		return
 	}
 	editor.close_document(e, target)
+}
+
+@(private)
+list :: proc(e: ^editor.Editor, _: rawptr, _: string, _: bool) {
+	editor.new_scratch(e, BUFFER_NAME, {}, nil, nil, draft = editor.READOUT)
+	state := new(List_State)
+	state.e = e
+	b := strings.builder_make(context.temp_allocator)
+	for doc, i in e.documents {
+		append(&state.docs, doc.id)
+		name := doc.path if doc.path != "" else "[new]"
+		mod := " [+]" if editor.modified(doc) else ""
+		if i > 0 do strings.write_byte(&b, '\n')
+		fmt.sbprintf(&b, "%d  %s%s", i + 1, name, mod)
+	}
+	editor.new_scratch(e, BUFFER_NAME, {forget = forget, follow = follow, dismissable = true}, state, b.buf[:], draft = editor.READOUT)
 }
 
 @(private)

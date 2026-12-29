@@ -63,7 +63,7 @@ an_earlier_conversation_goes_on :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.e.current.path, "agent://demo")
 	testing.expect_value(t, len(s.features.agent.talks), 1)
 	testkit.send(&s, ":w\r")
-	till_says(&s, "still at work")
+	till_says(&s, "read-only")
 	till_ready(&s)
 	d := talk(&s)
 	text := words(d)

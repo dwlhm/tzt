@@ -96,9 +96,9 @@ _mention :: proc(t: ^Talk, from: ^editor.Document) {
 	defer delete(before)
 	sync.lock(&area.mutex)
 	area.here = here
-	start := _prompt_start(area, d.text)
 	sync.unlock(&area.mutex)
-	if start < 0 do return
+	start := d.draft
+	if start == editor.READOUT do return
 
 	prompt := string(rope.read(d.text, start, make([]u8, rope.length(d.text) - start, context.temp_allocator)))
 	blank := strings.trim_space(prompt) == ""

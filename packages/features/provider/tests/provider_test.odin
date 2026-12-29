@@ -131,9 +131,12 @@ printf '@tzt\nreadonly\n---\n%s:3: hit here\n'
 	testkit.open(&k, "custom://check")
 	testing.expect(t, strings.contains(testkit.text(&k), "hit here"))
 
-	// Read-only refuses :w.
+	// Read-only refuses :w, and any edit before it.
 	testkit.press(&k, ":w\r")
 	testing.expect(t, k.e.message.error)
+	testkit.press(&k, "dd")
+	testing.expect(t, k.e.message.error)
+	testing.expect(t, strings.contains(testkit.text(&k), "hit here"))
 
 	// Enter falls back to path:line (1-based 3 -> 0-based 2).
 	testkit.press(&k, "\r")

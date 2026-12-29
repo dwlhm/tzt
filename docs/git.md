@@ -1,8 +1,9 @@
 # Git in tzt
 
 Git works the same way as `-` (the directory buffer): status, diffs, history,
-and branches are ordinary text buffers that use Vim motions, undo, `Enter`,
-`-`, `Esc`, and `:w` with confirmation.
+and branches are text buffers that use Vim motions, `Enter`, `-` and `Esc`.
+Status and branches can be edited, with undo and with `:w`, which asks first.
+The others are read-only.
 
 ## Keys and commands
 

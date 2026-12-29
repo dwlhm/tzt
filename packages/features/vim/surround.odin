@@ -35,12 +35,20 @@ _surround_key :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text) {
 	case 'y':
 		v.operator, v.op_count, v.count = SURROUND, _count(v), 0
 	case 'c', 'd':
+		if editor.refuses(e, e.current.view.cursor) {
+			_reset(v)
+			return
+		}
 		change := v.operator == 'c'
 		count := _count(v) if v.count > 0 || v.op_count > 0 else 0
 		_reset(v)
 		v.count = count
 		v.waiting = .Surround_Change if change else .Surround_Delete
 	case SURROUND: // yss: the line without its indentation
+		if editor.refuses(e, e.current.view.cursor) {
+			_reset(v)
+			return
+		}
 		line := line_of(t, e.current.view.cursor)
 		last := layout.lines_from(t.flow, line, _count(v) - 1)
 		_surround_range(e, v, t, first_nonblank(t, line), line_end(t, last), .Exclusive)

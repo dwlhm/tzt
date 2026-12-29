@@ -61,7 +61,7 @@ _cmd_snippet_insert :: proc(e: ^editor.Editor, data: rawptr, body: string, _: bo
 	t := text_of(e)
 	at := e.current.view.cursor
 	text, stops := snippet_text(e, &t, at, body)
-	_apply_typing(e, {_typed(&t, at, at, text)})
+	if !_apply_typing(e, {_typed(&t, at, at, text)}) do return
 	s := &v.snippet
 	for &stop in stops {
 		stop.start += at
@@ -209,8 +209,7 @@ _snippet_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key, act: Act, typed:
 // _snippet_type types and lets the snippet follow.
 @(private)
 _snippet_type :: proc(e: ^editor.Editor, v: ^Vim, typing: Typing) {
-	_apply_typing(e, {typing})
-	if v.snippet.active do _snippet_edited(e, v, typing.start, typing.end, len(typing.text))
+	if _apply_typing(e, {typing}) && v.snippet.active do _snippet_edited(e, v, typing.start, typing.end, len(typing.text))
 }
 
 // _snippet_follow is called after every key of Insert mode. When a command

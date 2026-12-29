@@ -99,7 +99,7 @@ _blame_done :: proc(data: rawptr) {
 	uri := _scoped_uri("blame", job.state.repo, job.state.rel)
 	state := job.state
 	job.state = nil
-	d := editor.new_scratch(e, uri, source, state, transmute([]u8)job.bytes)
+	d := editor.new_scratch(e, uri, source, state, transmute([]u8)job.bytes, draft = editor.READOUT)
 	if d == nil do return
 	line := min(job.line + BLAME_HEADER_LINES, layout.last_line(d.text))
 	editor.move(d, layout.text_start(editor.flow(e, d), line))

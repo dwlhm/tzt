@@ -395,7 +395,7 @@ _load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 	}
 	name, _ := strings.replace_all(filepath.base(path), "\n", " ", context.temp_allocator)
 	text := fmt.tprintf("![](%s)\n\n%s · %s\n", markup.address_of(path), name, about)
-	out.text = rope.from_bytes(&out.pool, transmute([]u8)text)
+	out.text, out.draft = rope.from_bytes(&out.pool, transmute([]u8)text), editor.READOUT
 	out.message = fmt.aprintf("%s: %s", name, about)
 	return .Loaded
 }

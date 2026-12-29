@@ -302,8 +302,8 @@ _show :: proc(s: ^Search, text: []u8) -> bool {
 		dismissable = true,
 		list        = true,
 	}
-	if s.mode == .Grep do source.save = save
-	d := editor.new_scratch(e, LIST_NAMES[s.mode], source, s, text)
+	if s.mode == .Grep do source.save = save // edited, it replaces what was found
+	d := editor.new_scratch(e, LIST_NAMES[s.mode], source, s, text, draft = 0 if s.mode == .Grep else editor.READOUT)
 	if d == nil do return false
 	s.document = d
 	return true

@@ -52,6 +52,22 @@ single_key_remap :: proc(t: ^testing.T) {
 	testing.expect(t, k.e.prompt.label == ":")
 }
 
+// The rest of a map is text for the edit that was refused, and no commands.
+@(test)
+a_refusal_ends_a_map :: proc(t: ^testing.T) {
+	dir := with_config(t, "config-refused", "map NORMAL X oGdd<Esc>\n")
+	defer cleanup(dir)
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	editor.new_scratch(&k.e, "part", {}, nil, transmute([]u8)string("read\nmine\nlast\n"), draft = 5)
+	testkit.press(&k, "ggX")
+	testing.expect_value(t, testkit.text(&k), "read\nmine\nlast\n")
+	testing.expect(t, strings.contains(k.e.message.text, "read-only"), k.e.message.text)
+	testkit.press(&k, "jX")
+	testing.expect_value(t, testkit.text(&k), "read\nmine\nGdd\nlast\n")
+}
+
 @(test)
 multi_key_remap :: proc(t: ^testing.T) {
 	dir := with_config(t, "config-multi", "map INSERT jk <Esc>\n")

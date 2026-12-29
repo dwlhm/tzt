@@ -46,7 +46,7 @@ _replace_characters :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, char: rune) {
 	}
 	bytes, size := utf8.encode_rune(char)
 	replacement := strings.repeat(string(bytes[:size]), 1 if char == '\n' else count, context.temp_allocator)
-	editor.insert(e, start, end, replacement)
+	if !editor.insert(e, start, end, replacement) do return
 	editor.move(d, start if v.mode != .Normal else glyph.prev(d.text, d.view.cursor))
 	_set_mode(e, v, .Normal)
 }

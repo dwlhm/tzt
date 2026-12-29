@@ -413,12 +413,9 @@ _show_menu :: proc(t: ^Talk, at: ^Setting) {
 // _find_offers offers the commands of the agent for a prompt that starts with
 // a slash, while its first word is typed.
 @(private)
-_find_offers :: proc(state: rawptr, text: ^rope.Node, cursor: int) -> (start: int, offers: []editor.Offer) {
+_find_offers :: proc(state: rawptr, text: ^rope.Node, prompt, cursor: int) -> (start: int, offers: []editor.Offer) {
 	area := (^Area)(state)
-	sync.lock(&area.mutex)
-	prompt := _prompt_start(area, text)
-	sync.unlock(&area.mutex)
-	if prompt < 0 || cursor <= prompt || cursor - prompt > ORDER_MAX do return
+	if cursor <= prompt || cursor - prompt > ORDER_MAX do return
 	before := string(rope.read(text, prompt, make([]u8, cursor - prompt, context.temp_allocator)))
 	word := strings.trim_left_space(before)
 	if area.here != "" && strings.has_prefix(word, area.here) do word = strings.trim_left_space(word[len(area.here):])
@@ -456,7 +453,7 @@ _learn_orders :: proc(t: ^Talk, update: json.Object) {
 	// Who typed the slash before this came waits for it.
 	e := t.a.e
 	if e.current.id != t.document || e.mode != editor.INSERT || OFFER not_in e.commands do return
-	if _, offers := _find_offers(t.area, e.current.text, e.current.view.cursor); len(offers) > 0 do editor.run(e, OFFER)
+	if _, offers := _find_offers(t.area, e.current.text, e.current.draft, e.current.view.cursor); len(offers) > 0 do editor.run(e, OFFER)
 }
 
 // OFFER is the command of the feature that completes.

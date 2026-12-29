@@ -310,6 +310,14 @@ _act :: proc(e: ^editor.Editor, v: ^Vim, act: Act, key: keys.Key) {
 	}
 	t := text_of(e)
 	if (act == .Inside || act == .Around) && v.mode == .Visual && _many_act(e, v, &t, act) do return
+	if act == .Replace {
+		at := e.current.view.cursor
+		if _is_visual(v) do at, _, _ = _selected(e, v, &t)
+		if editor.refuses(e, at) {
+			_reset(v)
+			return
+		}
+	}
 	if act in NEEDS_CHARACTER {
 		v.waiting = act
 		return

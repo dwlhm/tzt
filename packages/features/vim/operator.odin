@@ -180,9 +180,9 @@ _reached :: proc(t: ^Text, from: int, m: Motion) -> (start, end: int, kind: Kind
 }
 
 // _extent works out what operator takes of [start, end). Linewise takes every
-// line that start and end lie on.
+// line that start and end lie on. draft is that of the document.
 @(private)
-_extent :: proc(v: ^Vim, t: ^Text, operator: rune, start, end: int, kind: Kind) -> (x: Extent) {
+_extent :: proc(v: ^Vim, t: ^Text, operator: rune, start, end: int, kind: Kind, draft: int) -> (x: Extent) {
 	text := t.flow.text
 	x = {line_of(t, start), line_of(t, end), start, end, start, end, kind == .Linewise}
 	// Vim: d over several lines takes them whole when nothing else is on them.
@@ -196,8 +196,9 @@ _extent :: proc(v: ^Vim, t: ^Text, operator: rune, start, end: int, kind: Kind) 
 	x.cut, x.cut_end = x.start, x.end
 	switch operator {
 	case 'd':
-		// The last line has no break of its own: take the one before it.
-		if x.end == rope.length(text) && x.start > 0 && rope.line_end(text, x.last) == x.end do x.cut -= 1
+		// The last line has no break of its own: take the one before it, unless
+		// that is of the Readout above.
+		if x.end == rope.length(text) && x.start > draft && rope.line_end(text, x.last) == x.end do x.cut -= 1
 	case 'c':
 		x.cut = first_nonblank(t, x.first)
 		x.cut_end = max(line_end(t, x.last), x.cut)
@@ -215,13 +216,17 @@ _operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Ki
 		last := line_of(t, end)
 		if folded := _fold_end(e, t, last); folded > last do end = layout.text_start(t.flow, folded)
 	}
+	d := e.current
+	x := _extent(v, t, operator, start, end, kind, d.draft)
+	if operator != 'y' && editor.refuses(e, x.start) {
+		_reset(v)
+		return
+	}
 	if operator == SURROUND {
 		_surround_range(e, v, t, start, end, kind)
 		return
 	}
-	d := e.current
 	text := t.flow.text
-	x := _extent(v, t, operator, start, end, kind)
 	defer {
 		_reset(v)
 		if operator != 'c' do _set_mode(e, v, .Normal)

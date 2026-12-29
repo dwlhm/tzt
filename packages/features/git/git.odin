@@ -259,14 +259,21 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 		return .Failed
 	}
 	out.state = state
+	out.draft = 0 if _is_editable(u.kind) else editor.READOUT
 	out.message = msg
 	return .Loaded
+}
+
+// _is_editable tells whether :w of a view does something in the repository.
+@(private)
+_is_editable :: proc(kind: View_Kind) -> bool {
+	return kind == .Status || kind == .Branches
 }
 
 @(private)
 save :: proc(s: ^editor.Save) -> editor.Save_Status {
 	state := (^State)(s.state)
-	if state == nil {
+	if state == nil || !_is_editable(state.kind) {
 		s.message = strings.clone("Cannot save this git view")
 		return .Failed
 	}
@@ -291,9 +298,6 @@ save :: proc(s: ^editor.Save) -> editor.Save_Status {
 			count = len(branch_steps)
 			if count > 0 do plan = _describe_branches(branch_steps[:], s.force)
 		}
-	case:
-		s.message = strings.clone("This git buffer is read-only")
-		return .Failed
 	}
 	if problem != "" {
 		s.message = strings.clone(problem)

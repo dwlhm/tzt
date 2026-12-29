@@ -56,7 +56,7 @@ _menu_of :: proc(d: ^editor.Document) -> ^Menu {
 @(private)
 _open_menu :: proc(e: ^editor.Editor, path: string, menu: ^Menu, at: int, save: proc(s: ^editor.Save) -> editor.Save_Status = nil) {
 	source := editor.Source{follow = _follow_menu, forget = _forget_menu, save = save, dismissable = true}
-	d := editor.new_scratch(e, path, source, menu, transmute([]u8)_menu_text(menu))
+	d := editor.new_scratch(e, path, source, menu, transmute([]u8)_menu_text(menu), draft = 0 if save != nil else editor.READOUT)
 	if d == nil do return
 	buffer.forget_steps(&d.buffer) // to the menu that was there before
 	d.bare = true

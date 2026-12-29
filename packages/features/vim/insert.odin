@@ -63,9 +63,9 @@ _typed :: proc(t: ^Text, start, end: int, text: string) -> Typing {
 }
 
 // _apply_typing makes one change of typings, which are in order. main is the
-// one of the cursor.
+// one of the cursor. It returns false when the change was refused.
 @(private)
-_apply_typing :: proc(e: ^editor.Editor, typings: []Typing, main := 0) {
+_apply_typing :: proc(e: ^editor.Editor, typings: []Typing, main := 0) -> (ok: bool) {
 	edits := make([dynamic]buffer.Edit, 0, len(typings), context.temp_allocator)
 	cursor, grown := 0, 0
 	for typing, i in typings {
@@ -77,10 +77,11 @@ _apply_typing :: proc(e: ^editor.Editor, typings: []Typing, main := 0) {
 	}
 	if len(edits) == 0 {
 		editor.move(e.current, cursor)
-		return
+		return true
 	}
-	editor.change_all(e, edits[:], cursor)
+	ok = editor.change_all(e, edits[:], cursor)
 	for edit in edits do rope.release(&e.pool, edit.text)
+	return
 }
 
 // _typing works out what act or key does at at. It is not ok when that is

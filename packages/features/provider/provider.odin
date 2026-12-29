@@ -271,16 +271,21 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 	state.cwd = strings.clone(cwd)
 	body, msg := _apply_response(state, string(res.stdout))
 	out.state = state
-	out.text = rope.from_bytes(&out.pool, transmute([]u8)body)
+	out.text, out.draft = rope.from_bytes(&out.pool, transmute([]u8)body), _draft_of(state)
 	out.message = msg if msg != "" else fmt.aprintf("%s: loaded", scheme)
 	return .Loaded
 }
 
 @(private)
+_draft_of :: proc(state: ^State) -> int {
+	return editor.READOUT if state.readonly else 0
+}
+
+@(private)
 save :: proc(s: ^editor.Save) -> editor.Save_Status {
 	state := (^State)(s.state)
-	if state == nil || state.readonly {
-		s.message = strings.clone("This buffer is read-only")
+	if state == nil {
+		s.message = strings.clone("This was not loaded from its source")
 		return .Failed
 	}
 	raw := make([]u8, rope.length(s.text), context.temp_allocator)
@@ -316,7 +321,7 @@ save :: proc(s: ^editor.Save) -> editor.Save_Status {
 		next.cwd = strings.clone(state.cwd)
 		body, msg := _apply_response(next, string(save_res.stdout))
 		s.state = next
-		s.fresh = rope.from_bytes(&s.pool, transmute([]u8)body)
+		s.fresh, s.draft = rope.from_bytes(&s.pool, transmute([]u8)body), _draft_of(next)
 		s.renewed = true
 		s.message = msg if msg != "" else fmt.aprintf("%s: saved", state.scheme)
 	} else {

@@ -44,17 +44,15 @@ Voice :: enum {
 	Letter, // from one session to another
 }
 
-// Area is where the prompt is, for the save, which runs on another thread. It
-// belongs to the document.
+// Area is what the save needs, which runs on another thread. It belongs to the
+// document. The prompt is the Draft of that; while there is none, the document
+// is all Readout.
 @(private)
 Area :: struct {
-	e:         ^editor.Editor, // set together with above
 	name, cwd: string,
 	page:      Page, // only for the owner's thread
 	orders:    [dynamic]Order, // the commands of the agent; as page
 	mutex:     sync.Mutex, // for all below
-	at:        int, // the prompt starts here; -1: there is none now
-	above:     ^rope.Node, // the text then, of which all before at is history
 	prompt:    string, // what was saved
 	message:   string, // that as the inside of a JSON string
 	attached:  []Attachment, // the files that go along
@@ -64,7 +62,6 @@ Area :: struct {
 @(private)
 _forget_area :: proc(state: rawptr) {
 	area := (^Area)(state)
-	if area.above != nil do rope.release(&area.e.pool, area.above)
 	delete(area.name)
 	delete(area.cwd)
 	delete(area.prompt)
@@ -77,38 +74,14 @@ _forget_area :: proc(state: rawptr) {
 	free(area)
 }
 
-// _prompt_start returns where the prompt starts in text. When the history was
-// edited it is below the last marker. -1: there is none.
+// _entry leads to the end of the prompt when nothing was typed yet. Else typing
+// starts at the cursor.
 @(private)
-_prompt_start :: proc(area: ^Area, text: ^rope.Node) -> int {
-	if area.at < 0 do return -1
-	if _same_start(area.above, text, area.at) do return area.at
-	line := "\n" + MARKER + "\n"
-	whole := string(rope.read(text, 0, make([]u8, rope.length(text), context.temp_allocator)))
-	at := strings.last_index(whole, line)
-	return at + len(line) if at >= 0 else -1
-}
-
-// _close_prompt lets nothing be sent until _open_prompt, and returns where the
-// prompt was, or -1.
-@(private)
-_close_prompt :: proc(area: ^Area, text: ^rope.Node) -> int {
-	sync.guard(&area.mutex)
-	start := _prompt_start(area, text)
-	area.at = -1
-	return start
-}
-
-// _entry leads to the end of the prompt, from the history and when nothing was
-// typed yet. Else, and while there is no prompt, typing starts at the cursor.
-@(private)
-_entry :: proc(state: rawptr, text: ^rope.Node, cursor: int) -> int {
+_entry :: proc(state: rawptr, text: ^rope.Node, draft, cursor: int) -> int {
 	area := (^Area)(state)
 	sync.guard(&area.mutex)
-	start := _prompt_start(area, text)
-	if start < 0 do return cursor
-	_, typed := _typed(area, text, start)
-	return cursor if cursor >= start && typed else rope.length(text)
+	_, typed := _typed(area, text, draft)
+	return cursor if typed else rope.length(text)
 }
 
 // _typed returns the prompt that starts at start, and whether the person wrote
@@ -120,27 +93,13 @@ _typed :: proc(area: ^Area, text: ^rope.Node, start: int) -> (prompt: string, ty
 	return prompt, prompt != "" && prompt != area.here
 }
 
-@(private)
-_same_start :: proc(a, b: ^rope.Node, size: int) -> bool {
-	if rope.length(a) < size || rope.length(b) < size do return false
-	for at := 0; at < size; {
-		x, x_start := rope.chunk_at(a, at)
-		y, y_start := rope.chunk_at(b, at)
-		x, y = x[at - x_start:], y[at - y_start:]
-		count := min(len(x), len(y), size - at)
-		if string(x[:count]) != string(y[:count]) do return false
-		at += count
-	}
-	return true
-}
-
 // _save_prompt takes the prompt out of the text. It is sent by _begin_turn, on
 // the owner's thread, once the person agreed that the agent does not see what
 // is not saved.
 @(private)
 _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 	area := (^Area)(s.state)
-	prompt, problem := _written(area, s.text)
+	prompt, problem := _written(area, s.text, s.draft)
 	if problem != "" {
 		s.message = strings.clone(problem)
 		return .Failed
@@ -172,13 +131,11 @@ _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 	return .Saved
 }
 
-// _written returns the prompt in text, or why there is none to send.
+// _written returns the prompt that starts at start in text, or why there is
+// nothing to send.
 @(private)
-_written :: proc(area: ^Area, text: ^rope.Node) -> (prompt, problem: string) {
+_written :: proc(area: ^Area, text: ^rope.Node, start: int) -> (prompt, problem: string) {
 	sync.guard(&area.mutex)
-	if area.at < 0 do return "", fmt.tprintf("%s is still at work (:agent-cancel stops it)", area.name)
-	start := _prompt_start(area, text)
-	if start < 0 do return "", "The line \"" + MARKER + "\" is gone. Write it above what is to be sent"
 	typed: bool
 	prompt, typed = _typed(area, text, start)
 	if !typed do return "", "There is nothing to send below \"" + MARKER + "\""
@@ -193,24 +150,16 @@ _occupied :: proc(t: ^Talk) -> bool {
 }
 
 // _place returns where what the agent says now goes: -1 is the end, and
-// between turns it is above the prompt. It is not ok while a prompt is being
-// saved, and when its marker is gone.
+// between turns it is above the marker of the prompt. It is not ok while a
+// prompt is being saved.
 @(private)
 _place :: proc(t: ^Talk) -> (at: int, ok: bool) {
 	d := _document(t)
 	if d == nil do return -1, false
 	if t.child != nil || _occupied(t) do return -1, true
-	if d.saving do return -1, false
-	page := &t.area.page
-	_follow_edits(page, d)
-	sync.lock(&t.area.mutex)
-	start := _prompt_start(t.area, d.text)
-	sync.unlock(&t.area.mutex)
-	above := len("\n" + MARKER + "\n")
-	if start < above || len(page.parts) < 3 || page.parts[len(page.parts) - 2].start != start - above + 1 do return -1, false
-	read: [len("\n" + MARKER + "\n")]u8
-	if string(rope.read(d.text, start - above, read[:])) != "\n" + MARKER + "\n" do return -1, false
-	return start - above, true
+	if d.saving || d.draft == editor.READOUT do return -1, false
+	_follow_edits(&t.area.page, d)
+	return d.draft - len("\n" + MARKER + "\n"), true
 }
 
 @(private)
@@ -268,11 +217,6 @@ _insert :: proc(t: ^Talk, at: int, text: string) {
 	for &part in page.parts[below:] do part.start += len(text)
 	page.version = d.version
 	page.dirty = min(page.dirty, at)
-	sync.guard(&t.area.mutex)
-	area := t.area
-	area.at = page.parts[below].start + len(MARKER + "\n")
-	rope.release(&t.a.e.pool, area.above)
-	area.above = rope.retain(d.text)
 }
 
 @(private)
@@ -286,8 +230,7 @@ _append :: proc(t: ^Talk, text: string) {
 	_follow_edits(page, d)
 	page.dirty = min(page.dirty, rope.length(d.text))
 	// The cursor stays where the person types.
-	follow := d.state == t.touched && !(e.current == d && e.mode == editor.INSERT)
-	editor.append_text(e, d, text, follow)
+	editor.append_text(e, d, text, follow = !(e.current == d && e.mode == editor.INSERT))
 	page.version = d.version
 	t.at_start = text[len(text) - 1] == '\n'
 }
@@ -366,12 +309,10 @@ _open_prompt :: proc(t: ^Talk, text: string) {
 	if strings.builder_len(b) > 0 do editor.mark_modified(d)
 	strings.write_string(&b, "\n")
 	if here := t.area.here; here != "" do _append(t, fmt.tprintf("%s\n\n", here))
-	sync.lock(&t.area.mutex)
-	t.area.e = t.a.e
-	if t.area.above != nil do rope.release(&t.a.e.pool, t.area.above)
-	t.area.above, t.area.at = rope.retain(d.text), at
-	sync.unlock(&t.area.mutex)
 	_append(t, strings.to_string(b))
+	editor.set_draft(d, at)
+	// Who still types, since before the prompt was sent, can do so only here.
+	if e := t.a.e; e.current == d && e.mode == editor.INSERT do editor.move(d, rope.length(d.text))
 	t.voice, t.aside = .None, false
 }
 
@@ -393,30 +334,25 @@ _begin_turn :: proc(t: ^Talk) {
 	turn.number = len(t.turns) + 1
 	area := t.area
 	sync.lock(&area.mutex)
-	start := _prompt_start(area, d.text)
-	written: string
-	if start >= 0 do written, _ = _typed(area, d.text, start)
-	area.at = -1
-	rope.release(&a.e.pool, area.above)
-	area.above = nil
+	written, _ := _typed(area, d.text, d.draft)
 	turn.prompt, turn.message = area.prompt, area.message
 	area.prompt, area.message = "", ""
 	turn.attached, area.attached = area.attached, nil
 	delete(area.here)
 	area.here = ""
 	sync.unlock(&area.mutex)
-	if start >= 0 && written != turn.prompt { // the conversation shows what was sent
+	if written != turn.prompt { // the conversation shows what was sent
 		node := rope.from_bytes(&a.e.pool, transmute([]u8)fmt.tprintf("%s\n", turn.prompt))
 		defer rope.release(&a.e.pool, node)
-		editor.change_document(a.e, d, {{start, rope.length(d.text), node}})
+		editor.change_document(a.e, d, {{d.draft, rope.length(d.text), node}})
 		d.saved = d.state
 	}
+	editor.set_draft(d, editor.READOUT) // what was sent is history
 	for other in a.talks do if theirs := _turn(other); theirs != nil {
 		theirs.company, turn.company = true, true
 	}
 	append(&t.turns, turn)
 	_use(t)
-	t.touched = d.state
 	last: [1]u8
 	t.at_start = string(rope.read(d.text, rope.length(d.text) - 1, last[:])) == "\n"
 	t.voice, t.garbled, t.aside, t.letter = .None, 0, false, -1
@@ -527,7 +463,6 @@ _close_turn :: proc(t: ^Talk) {
 	}
 	for tool in t.tools do _free_tool(tool)
 	clear(&t.tools)
-	touched := t.touched
 	d := _document(t)
 	if d != nil && turn.head < len(t.area.page.parts) {
 		head := &t.area.page.parts[turn.head]
@@ -538,7 +473,6 @@ _close_turn :: proc(t: ^Talk) {
 		head.info = strings.clone(took) if changed == 0 else fmt.aprintf("%d %s · %s", changed, "file" if changed == 1 else "files", took)
 		_repaint(&t.area.page, turn.head)
 	}
-	if d != nil && d.state != touched do _put_note(t, .Note, "[what was typed above while %s answered was not sent]", t.name)
 	_show_prompt(t, again)
 	turn.phase = .Over
 	_tell(t)

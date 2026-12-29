@@ -7,7 +7,6 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:slice"
 import "core:strings"
-import "core:sync"
 import "core:time"
 import "tzt:editor"
 import "tzt:rope"
@@ -227,24 +226,23 @@ _cmd_resume :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 _unused :: proc(t: ^Talk) -> bool {
 	d := _document(t)
 	if d == nil || d.saving || editor.modified(d) || len(t.turns) > 0 || t.replay.id != "" || t.replayed do return false
-	sync.guard(&t.area.mutex)
-	return _prompt_start(t.area, d.text) >= 0
+	return d.draft != editor.READOUT
 }
 
 // _begin_replay takes the prompt away until the session was told.
 @(private)
 _begin_replay :: proc(t: ^Talk, id: string) {
-	d, area := _document(t), t.area
+	d := _document(t)
 	t.replay = {id = strings.clone(id)}
 	for session in _recipe_of(t.a, t.agent).earlier do if session.id == id {
 		delete(t.title)
 		t.title = strings.clone(session.title)
 	}
-	start := _close_prompt(area, d.text)
-	assert(start >= 0, "agent: an unused conversation has a prompt")
-	editor.change_document(t.a.e, d, {{start, rope.length(d.text), nil}})
+	assert(d.draft != editor.READOUT, "agent: an unused conversation has a prompt")
+	editor.change_document(t.a.e, d, {{d.draft, rope.length(d.text), nil}})
+	editor.set_draft(d, editor.READOUT)
 	d.saved = d.state
-	t.touched, t.at_start, t.voice = d.state, true, .None
+	t.at_start, t.voice = true, .None
 	t.kind, t.fresh = .Prompt, false
 }
 
@@ -263,8 +261,6 @@ _stop_replay :: proc(t: ^Talk) {
 _end_replay :: proc(t: ^Talk, loaded: bool) {
 	if t.replay.id == "" do return
 	d := _document(t)
-	typed := d != nil && d.state != t.touched
-	if typed do _put_note(t, .Note, "[what was typed above while %s loaded was not sent]", t.name)
 	replay := t.replay
 	t.replay = {}
 	t.replayed ||= replay.any
@@ -274,7 +270,7 @@ _end_replay :: proc(t: ^Talk, loaded: bool) {
 	}
 	for tool in t.tools do _free_tool(tool)
 	clear(&t.tools)
-	if replay.any || typed do _show_prompt(t, "")
+	if replay.any do _show_prompt(t, "")
 	else do _open_prompt(t, "")
 	if d != nil do editor.move(d, rope.length(d.text))
 	delete(replay.id)

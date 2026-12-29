@@ -30,6 +30,7 @@ status :: proc(e: ^editor.Editor, s: ^editor.Status) {
 	editor.status_add(s, .Left, theme.status_strong, " %s", d.path if d.path != "" else "[new]", shrink = true)
 	editor.status_add(s, .Left, theme.status_strong, "%s ", " [+]" if editor.modified(d) else "")
 	if d.saving do editor.status_add(s, .Left, theme.status, " [saving]")
+	if d.draft == editor.READOUT && d.notice == "" do editor.status_add(s, .Left, theme.status, " [readout]")
 	if d.notice != "" do editor.status_add(s, .Left, theme.status_notice, " [%s]", d.notice)
 	if d.traits[0] != "" do editor.status_add(s, .Left, theme.status, " %s", d.traits[0])
 	if d.traits[1] != "" do editor.status_add(s, .Left, theme.status_notice, " %s", d.traits[1])

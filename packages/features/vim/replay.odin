@@ -155,6 +155,7 @@ _play_macro :: proc(e: ^editor.Editor, v: ^Vim, reg: u8, count: int) {
 
 	_forget_keys(&v.recording)
 	v.changed = false
+	refusals := e.refusals
 	for _ in 0 ..< min(count, 10_000) {
 		for k in snap {
 			v.pair, v.done = k.pair, k.done
@@ -162,7 +163,7 @@ _play_macro :: proc(e: ^editor.Editor, v: ^Vim, reg: u8, count: int) {
 			// keys go before those typed since.
 			if e.hold.active do editor.hold_mapped(e, k.key)
 			else do editor.press(e, k.key)
-			if v.macro_aborted || e.quit do return
+			if v.macro_aborted || e.quit || e.refusals != refusals do return
 		}
 	}
 }
@@ -174,10 +175,14 @@ _repeat :: proc(e: ^editor.Editor, v: ^Vim) {
 	_forget_keys(&v.recording)
 	if v.repeating do return
 	v.repeating = true
+	refusals := e.refusals
 	for key in v.repeatable {
 		v.pair, v.done = key.pair, key.done
 		press(e, v, key.key)
 		_settle(e, v)
+		if e.refusals == refusals do continue
+		if !_idle(v) do _escape(e, v) // its own Escape does not come any more
+		break
 	}
 	v.repeating = false
 	v.changed = false

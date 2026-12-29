@@ -95,7 +95,11 @@ _forward_press :: proc(e: ^editor.Editor, c: ^Config, key: keys.Key) {
 
 @(private)
 _emit :: proc(e: ^editor.Editor, c: ^Config, tokens: []keys.Stroke) {
-	for t in tokens do _give(e, c, {name = t.name, char = t.char, mods = t.mods})
+	refusals := e.refusals
+	for t in tokens {
+		_give(e, c, {name = t.name, char = t.char, mods = t.mods})
+		if e.refusals != refusals do return
+	}
 }
 
 // _give passes on a key that is through with the maps, to what is there after
