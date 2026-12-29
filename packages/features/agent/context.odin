@@ -60,7 +60,7 @@ _cmd_send :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
 		return
 	}
 	text := strings.to_string(b)
-	if _hears(t) {
+	if _occupied(t) {
 		append(&t.next, strings.clone(text))
 		editor.say(e, "%s is still at work; this is in the next prompt", t.name)
 		return
@@ -167,7 +167,9 @@ _write_notes :: proc(b: ^strings.Builder, d: ^editor.Document, label: string, fi
 		if layer.version != d.version do continue
 		for note in layer.notes {
 			if note.line < first || note.line > last do continue
-			fmt.sbprintf(b, "%s:%d: %s\n", label, note.line + 1, note.text)
+			// It is no text of the person: it must not send a file along.
+			text, _ := strings.replace_all(note.text, "![", "! [", context.temp_allocator)
+			fmt.sbprintf(b, "%s:%d: %s\n", label, note.line + 1, text)
 			count += 1
 		}
 	}

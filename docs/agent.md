@@ -21,6 +21,27 @@ your first `:w` it gets that directory and what you choose from its settings and
 earlier conversations, but no prompt and no file names. Going to another file
 does not stop it.
 
+More lines give an agent more to work with. Below the line that names it:
+
+```text
+agent-directory agy ~/project/shared
+agent-instructions agy ~/notes/how-I-work.md
+mcp files /opt/homebrew/bin/mcp-files --root "/Users/me/my notes"
+mcp tracker Authorization="Bearer my-key" https://mcp.example.com/mcp
+```
+
+- `agent-directory` is another directory in which it may have files and run
+  commands. There can be several.
+- `agent-instructions` is a file whose text the agent gets with every new
+  session.
+- `mcp` names a server of the Model Context Protocol for all agents: a program
+  with its arguments, or an address (`sse+https://…` for one of the older kind).
+  What is written as `NAME=value` before it goes into the environment of the
+  program, or into the headers of the requests. Quotes keep blanks together.
+
+These lines count only in your config, never in a project. When an agent cannot
+take one of them, the conversation says so and goes on without it.
+
 ## Keys and commands
 
 | Key / Command | What it does |
@@ -35,12 +56,14 @@ does not stop it.
 | `Ctrl-g s`, `:agent-send` | Put the selected lines, or the line at the cursor, in the prompt. In a list or a diff without a selection: all of it. Use the key for a selection: `:` ends it |
 | `:agent-send all` | Put the whole text of the buffer in the prompt |
 | `:agent-send diagnostics` | Put all diagnostics of the file in the prompt |
-| `Ctrl-g p`, `:agent-question` | Show what the agent asks permission for |
+| `Ctrl-g p`, `:agent-question` | Show what the agent asks: a permission, or a form to fill in |
 | `Ctrl-g c`, `:agent-cancel` | Stop the answer |
 | `Ctrl-g r`, `:agent-review [turn]` | Show what a turn changed; take parts of it back |
 | `Ctrl-g u`, `:agent-undo [turn]` | Take back all that a turn changed |
-| `:agent-login [method]` | Let the agent log in, if it needs to and offers a way |
-| `Enter` | On a line with `path:line`: go there |
+| `:agent-account` | Show who is logged in, and the ways to log in and out |
+| `:agent-login [method]`, `:agent-logout` | Let the agent log in or out, if it offers that |
+| `:agent-title <text>` | Give the conversation another title, if the agent allows it |
+| `Enter` | On a line with `path:line`: go there. On a line with `subagent` or `terminal` and a number: show it |
 
 ## How it looks
 
@@ -92,8 +115,28 @@ run yet has to be started for that: `Enter` on `… show those with agy`. While 
 is told nothing can be sent; `:agent-cancel` stops it. Turns from before cannot
 be reviewed or undone.
 
+`dd` on a line below `Earlier`, then `:w`, has the agent delete that conversation
+for good. You are asked first.
+
 The agent decides what it keeps. Some, such as OpenCode, also keep a
 conversation in which nothing was said, so opening one there leaves an entry.
+
+## Subagents
+
+An agent can give parts of its work to others. A line such as
+`* subagent 3: Look for tests` says so, and `Enter` on it shows what that one
+says and does, in a buffer of its own. It takes no prompts. What it asks you is
+among the other questions, with its name. `:agent-cancel` there stops only that
+one, if the agent allows it.
+
+Subagents can go on after the answer. The status line then says
+`1 subagent at work`, and you can already send the next prompt. What the agent
+says meanwhile comes in above your prompt; what you type there stays as it is.
+
+While subagents work, and for a minute after the last one, the agent may also
+read and write files between turns. `:agent-undo` does not take those writes
+back, as they belong to no turn. `:agent-cancel` puts an end to them until your
+next prompt.
 
 ## Model, mode and commands
 
@@ -101,6 +144,9 @@ What there is to choose comes from the agent, and differs between agents. The
 status line shows what is chosen, such as `Gemini Neon · High · Default`. A mode
 other than the one the session started in has the colour of a warning, because
 some modes let the agent do more without asking you.
+
+Behind that stands how full the memory of the agent is and what the session has
+cost, such as `34% full · 0.12 USD`, if the agent tells it.
 
 `Ctrl-g m` opens a list; `Enter` on a line chooses it and `Esc` leaves. With
 words it goes without the list: `:agent-set mode plan`, `:agent-set model` and a
@@ -131,6 +177,12 @@ The agent works with the files on the disk. If other files have unsaved changes,
 `:w` names them and asks first (`:w!` does not ask). Files that the agent reads
 through tzt come with your unsaved changes; the conversation says so.
 
+A picture in Markdown sends the file along: `![the error](shot.png)`. This works
+for pictures, sound and text files, with a path from the directory of the
+conversation, a whole one, or one from `~/`. If the agent cannot take the file
+itself, or it is too large, it gets the path. The conversation says which. In a
+code block (` ``` `) such a line is only text.
+
 While the agent answers there is no prompt. What you type meanwhile stays in the
 text and is not sent. Sending puts your cursor at the end, and it goes along with
 the answer to the next `=== you ===`. If you move it up to read, or type, it
@@ -147,6 +199,19 @@ open.
 tzt never answers yes for you. Stopping the turn, closing the conversation,
 quitting, or the end of the agent is a no.
 
+An agent can also ask what you want, as a form. `Ctrl-g p` opens it in the same
+way. `Enter` on a choice takes it, and once more drops it; lines with `[ ]` can
+be taken together. `Enter` on a line with `>` opens a line to type in. Only
+`Enter` on `Send the answers` sends them. If something is missing or does not
+fit, nothing is sent, the reason stands above the answer, and the cursor goes
+there. `Decline to answer` says no to the whole form.
+
+A form is not the place for a password or a key: the agent gets what you type.
+
+For such things an agent can ask you to open a page. `Ctrl-g p` shows the whole
+address, the host it leads to, and what is odd about it. Only `Enter` on
+`Open it in the browser` opens it. tzt itself never loads it.
+
 Some characters are invisible or change the order of others. In what an agent
 says about its tools, such characters are spelled out, for example `<U+202E>`.
 
@@ -157,8 +222,8 @@ your rights. What it does without asking, tzt cannot stop.
 
 An agent can read and write files through tzt, if it chooses to. Then
 
-- only files in the directory of the conversation count, wherever links lead,
-  and nothing in `.git`;
+- only files in the directory of the conversation count, and in those of
+  `agent-directory`, wherever links lead, and nothing in `.git`;
 - a file with unsaved changes in tzt is not written;
 - a write to a file or directory whose name starts with a dot (`.envrc`,
   `.vscode/tasks.json`) is asked about first, as it may make other programs run
@@ -167,6 +232,34 @@ An agent can read and write files through tzt, if it chooses to. Then
 `:agent-cancel` refuses what is still waiting; at most the one write that is
 being done right then gets through. An agent that does not take its answers gets
 no more files until it does, and at most 1000 requests wait.
+
+## Commands
+
+An agent can have tzt run a command for it. You are asked about each one, and
+`Ctrl-g p` shows the whole command, where it runs, and what it is given in its
+environment. A name there that can change which programs run is marked. The
+command starts only in the directories of the conversation, but once it runs it
+can do all that you can.
+
+A line such as `* terminal 2: make test` says that it runs. `Enter` on it shows
+what it writes, as plain text: nothing in it can move your cursor or change your
+screen. `:agent-cancel` there stops only the command, and in the conversation it
+stops the answer with its commands. A command that goes on after the answer is
+named in the status line. All of them end with the conversation. What a command
+has left running in the background when it ended by itself goes on, as in a
+shell.
+
+A command has no terminal, so one that wants to ask for a password fails.
+
+## Login
+
+`:agent-login` starts a way to log in that the agent offers. Some need a terminal.
+Then tzt shows the command first, and `Enter` on the last line lends it your
+terminal until it ends. `Ctrl-c` stops it. When it went well the agent is started
+anew and goes on with the same session, if it can.
+
+`:agent-account` shows what the agent says about your account. tzt writes that
+down nowhere.
 
 ## Review and undo
 
@@ -198,6 +291,7 @@ The snapshot does **not** cover
 
 - files that git ignores (`.gitignore`), such as build output or `.env`;
 - submodules and repositories inside the repository;
+- the directories of `agent-directory`, and all else outside of the repository;
 - files larger than 64 MiB, files that cannot be read, and names with a line
   break.
 
@@ -213,7 +307,9 @@ If the agent cannot be started, ends, does not answer the start within a minute,
 or does not stop ten seconds after `:agent-cancel`, the conversation says why,
 with the end of what the program wrote as its error output. A prompt that was
 not sent is there again, as an unsaved change that `:q` does not throw away. The
-next `:w` starts the program anew; it then does not know what was said before.
+next `:w` starts the program anew. If the agent can go on with its session, it
+does, and the conversation says so. If not, it does not know what was said
+before.
 
 tzt itself keeps no conversation after it ends; an agent that does is asked for
 it in the list. `:w name` saves one as an ordinary file and ends the agent.

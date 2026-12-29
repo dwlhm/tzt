@@ -128,18 +128,63 @@ apply :: proc(b: ^Buffer, base: u64, edits: []Edit) -> Error {
 // no step of the history, state stays, and undo and redo keep it.
 extend :: proc(b: ^Buffer, text: ^rope.Node) {
 	if text == nil do return
-	size := rope.length(b.text)
-	longer := _appended(b.pool, b.text, text)
-	bytes := Change{size, size, size + rope.length(text)}
+	_lengthen(b, rope.length(b.text), text, _appended(b.pool, b.text, text))
+	if len(b.undo) == 0 && len(b.redo) == 0 do return
+	tail := _appended(b.pool, b.tail, text)
+	rope.release(b.pool, b.tail)
+	b.tail = tail
+}
+
+// _lengthen takes longer (owned), which is the text with added at at.
+@(private)
+_lengthen :: proc(b: ^Buffer, at: int, added, longer: ^rope.Node) {
+	bytes := Change{at, at, at + rope.length(added)}
 	change := _change(b.text, longer, bytes)
 	rope.release(b.pool, b.text)
 	b.text = longer
 	b.version += 1
 	_note(b, change, bytes)
-	if len(b.undo) == 0 && len(b.redo) == 0 do return
-	tail := _appended(b.pool, b.tail, text)
-	rope.release(b.pool, b.tail)
-	b.tail = tail
+}
+
+// extend_at is extend at another place than the end. A step that changed what is
+// before at, and those older than it, have no such place and are forgotten.
+extend_at :: proc(b: ^Buffer, at: int, text: ^rope.Node) {
+	if text == nil do return
+	if at == rope.length(b.text) {
+		extend(b, text)
+		return
+	}
+	_lengthen(b, at, text, rope.splice(b.pool, b.text, at, at, text))
+	_extend_moments(b, &b.undo, at, text)
+	_extend_moments(b, &b.redo, at, text)
+	if len(b.undo) == 0 && b.group == .Changed do b.group = .Open
+}
+
+@(private)
+_extend_moments :: proc(b: ^Buffer, moments: ^[dynamic]Moment, at: int, text: ^rope.Node) {
+	size := rope.length(text)
+	// What the change of the moment led to. A moment has no text of the tail that
+	// came after it, so that is added to compare the two.
+	next := rope.retain(b.text)
+	defer rope.release(b.pool, next)
+	#reverse for &m, i in moments {
+		if m.bytes.first < at || rope.length(m.text) < at {
+			for old in moments[:i + 1] do rope.release(b.pool, old.text)
+			remove_range(moments, 0, i + 1)
+			return
+		}
+		longer := rope.splice(b.pool, m.text, at, at, text)
+		rope.release(b.pool, m.text)
+		m.text = longer
+		m.at += size
+		m.bytes = {m.bytes.first + size, m.bytes.old_end + size, m.bytes.new_end + size}
+		since := rope.slice(b.pool, b.tail, m.tail, rope.length(b.tail))
+		whole := _appended(b.pool, m.text, since)
+		rope.release(b.pool, since)
+		m.change = _change(whole, next, m.bytes)
+		rope.release(b.pool, next)
+		next = whole
+	}
 }
 
 // take_change returns what changed since it was called last.

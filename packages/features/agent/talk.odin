@@ -12,6 +12,7 @@ import "core:sync"
 import "core:time"
 import "tzt:editor"
 import "tzt:jobs"
+import "tzt:process"
 import "tzt:rope"
 import "tzt:rpc"
 
@@ -40,6 +41,7 @@ Voice :: enum {
 	Said,
 	Thought,
 	Work,
+	Letter, // from one session to another
 }
 
 // Area is where the prompt is, for the save, which runs on another thread. It
@@ -55,7 +57,8 @@ Area :: struct {
 	above:     ^rope.Node, // the text then, of which all before at is history
 	prompt:    string, // what was saved
 	message:   string, // that as the inside of a JSON string
-	here:      string, // the line of _mention, for this prompt or the next; "": none
+	attached:  []Attachment, // the files that go along
+	here:     string, // the line of _mention, for this prompt or the next; "": none
 }
 
 @(private)
@@ -66,6 +69,7 @@ _forget_area :: proc(state: rawptr) {
 	delete(area.cwd)
 	delete(area.prompt)
 	delete(area.message)
+	_free_attachments(area.attached)
 	delete(area.here)
 	_free_orders(&area.orders)
 	delete(area.orders)
@@ -136,23 +140,11 @@ _same_start :: proc(a, b: ^rope.Node, size: int) -> bool {
 @(private)
 _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 	area := (^Area)(s.state)
-	sync.lock(&area.mutex)
-	defer sync.unlock(&area.mutex)
-	if area.at < 0 {
-		s.message = fmt.aprintf("%s is still at work (:agent-cancel stops it)", area.name)
+	prompt, problem := _written(area, s.text)
+	if problem != "" {
+		s.message = strings.clone(problem)
 		return .Failed
 	}
-	start := _prompt_start(area, s.text)
-	if start < 0 {
-		s.message = strings.clone("The line \"" + MARKER + "\" is gone. Write it above what is to be sent")
-		return .Failed
-	}
-	prompt, typed := _typed(area, s.text, start)
-	if !typed {
-		s.message = strings.clone("There is nothing to send below \"" + MARKER + "\"")
-		return .Failed
-	}
-	prompt = _in_order(prompt, area.here)
 	if len(prompt) > rpc.MAX_MESSAGE_BYTES / 2 {
 		s.message = fmt.aprintf("The prompt is too long: %d bytes", len(prompt))
 		return .Failed
@@ -169,29 +161,118 @@ _save_prompt :: proc(s: ^editor.Save) -> editor.Save_Status {
 			return .Needs_Consent
 		}
 	}
+	attached := _read_attachments(prompt, area.cwd) // may take long, so nobody waits for it
+	sync.guard(&area.mutex)
 	delete(area.prompt)
 	delete(area.message)
+	_free_attachments(area.attached)
 	area.prompt, area.message = strings.clone(prompt), rpc.escape(prompt, context.allocator)
+	area.attached = attached
 	s.message = strings.clone("")
 	return .Saved
 }
 
-// _hears tells whether there is a place for what the agent says now.
+// _written returns the prompt in text, or why there is none to send.
 @(private)
-_hears :: proc(t: ^Talk) -> bool {
+_written :: proc(area: ^Area, text: ^rope.Node) -> (prompt, problem: string) {
+	sync.guard(&area.mutex)
+	if area.at < 0 do return "", fmt.tprintf("%s is still at work (:agent-cancel stops it)", area.name)
+	start := _prompt_start(area, text)
+	if start < 0 do return "", "The line \"" + MARKER + "\" is gone. Write it above what is to be sent"
+	typed: bool
+	prompt, typed = _typed(area, text, start)
+	if !typed do return "", "There is nothing to send below \"" + MARKER + "\""
+	return strings.clone(_in_order(prompt, area.here), context.temp_allocator), ""
+}
+
+// _occupied tells whether the agent has the end of the conversation: there is no
+// prompt now.
+@(private)
+_occupied :: proc(t: ^Talk) -> bool {
 	return _turn(t) != nil || t.replay.id != ""
 }
 
-// _put adds text to the conversation. Between turns that would end up in the
-// prompt, so it waits for the next one.
+// _place returns where what the agent says now goes: -1 is the end, and
+// between turns it is above the prompt. It is not ok while a prompt is being
+// saved, and when its marker is gone.
+@(private)
+_place :: proc(t: ^Talk) -> (at: int, ok: bool) {
+	d := _document(t)
+	if d == nil do return -1, false
+	if t.child != nil || _occupied(t) do return -1, true
+	if d.saving do return -1, false
+	page := &t.area.page
+	_follow_edits(page, d)
+	sync.lock(&t.area.mutex)
+	start := _prompt_start(t.area, d.text)
+	sync.unlock(&t.area.mutex)
+	above := len("\n" + MARKER + "\n")
+	if start < above || len(page.parts) < 3 || page.parts[len(page.parts) - 2].start != start - above + 1 do return -1, false
+	read: [len("\n" + MARKER + "\n")]u8
+	if string(rope.read(d.text, start - above, read[:])) != "\n" + MARKER + "\n" do return -1, false
+	return start - above, true
+}
+
+@(private)
+_hears :: proc(t: ^Talk) -> bool {
+	_, ok := _place(t)
+	return ok
+}
+
+// _newest returns the part that was added last.
+@(private)
+_newest :: proc(t: ^Talk) -> int {
+	return len(t.area.page.parts) - (3 if t.aside && !_occupied(t) else 1)
+}
+
+// _put adds text to the conversation. What has no place waits for the next
+// turn.
 @(private)
 _put :: proc(t: ^Talk, text: string) {
 	if text == "" do return
-	if !_hears(t) {
-		strings.write_string(&t.late, text)
-		return
+	at, ok := _place(t)
+	switch {
+	case !ok: if t.child == nil do strings.write_string(&t.late, text)
+	case at < 0: _append(t, text)
+	case: _insert(t, at, text)
 	}
-	_append(t, text)
+}
+
+// _insert adds text at the empty line above the prompt. The person may be
+// typing below, and notices nothing of it there. A line that is not finished
+// ends before that empty line all the same.
+@(private)
+_insert :: proc(t: ^Talk, at: int, text: string) {
+	d, page := _document(t), &t.area.page
+	at, text := at, text
+	if !t.aside {
+		t.aside, t.fresh = true, true
+		text = strings.concatenate({"\n", text}, context.temp_allocator)
+	}
+	unfinished := !t.at_start
+	t.at_start = text[len(text) - 1] == '\n'
+	switch {
+	case unfinished:
+		at -= 1
+		if t.at_start do text = text[:len(text) - 1] // it is there
+	case !t.at_start: text = strings.concatenate({text, "\n"}, context.temp_allocator)
+	}
+	if t.kind == .Prompt do t.kind = .Work
+	below := len(page.parts) - 2 // the marker and the prompt
+	if t.fresh || page.parts[below - 1].kind != t.kind {
+		inject_at(&page.parts, below, Passage{kind = t.kind, start = at})
+		below += 1
+	}
+	t.fresh = false
+	editor.insert_text(t.a.e, d, at, text)
+	for &part in page.parts[below:] do part.start += len(text)
+	page.version = d.version
+	page.dirty = min(page.dirty, at)
+	sync.guard(&t.area.mutex)
+	area := t.area
+	area.at = page.parts[below].start + len(MARKER + "\n")
+	rope.release(&t.a.e.pool, area.above)
+	area.above = rope.retain(d.text)
 }
 
 @(private)
@@ -241,7 +322,7 @@ _speak :: proc(t: ^Talk, voice: Voice) {
 	if t.voice != .None do _put(t, "\n")
 	t.voice = voice
 	switch voice {
-	case .None, .Said: t.kind = .Said
+	case .None, .Said, .Letter: t.kind = .Said
 	case .Thought: t.kind = .Thought
 	case .Work: t.kind = .Work
 	}
@@ -291,7 +372,7 @@ _open_prompt :: proc(t: ^Talk, text: string) {
 	t.area.above, t.area.at = rope.retain(d.text), at
 	sync.unlock(&t.area.mutex)
 	_append(t, strings.to_string(b))
-	t.voice = .None
+	t.voice, t.aside = .None, false
 }
 
 // _begin_turn sends what _save_prompt took, as soon as the agent is ready and
@@ -320,6 +401,7 @@ _begin_turn :: proc(t: ^Talk) {
 	area.above = nil
 	turn.prompt, turn.message = area.prompt, area.message
 	area.prompt, area.message = "", ""
+	turn.attached, area.attached = area.attached, nil
 	delete(area.here)
 	area.here = ""
 	sync.unlock(&area.mutex)
@@ -337,9 +419,8 @@ _begin_turn :: proc(t: ^Talk) {
 	t.touched = d.state
 	last: [1]u8
 	t.at_start = string(rope.read(d.text, rope.length(d.text) - 1, last[:])) == "\n"
-	t.voice, t.garbled = .None, 0
-	delete(t.plan)
-	t.plan = ""
+	t.voice, t.garbled, t.aside, t.letter = .None, 0, false, -1
+	for &plan in t.plans do plan.told = false
 	// Who sends wants to see the answer, wherever in the prompt the cursor was.
 	if !(a.e.current == d && a.e.mode == editor.INSERT) do editor.move(d, rope.length(d.text))
 	_put_mark(t, fmt.tprintf("=== %s ===", t.name), .They, .Said)
@@ -369,18 +450,25 @@ _advance :: proc(t: ^Talk) {
 	case .Starting, .Opening:
 	case .Ready:
 		if !turn.photographed || t.choosing != 0 do return
-		turn.phase = .Running
+		turn.phase, t.refused = .Running, false
+		files := strings.builder_make(context.temp_allocator)
+		said := _write_attachments(&files, turn.attached, t.able)
+		for line in strings.split_lines_iterator(&said) do _put_note(t, .Note, "%s", line)
 		_ask(t, .Prompt, "session/prompt", fmt.tprintf(
-			`{{"sessionId":"%s","prompt":[{{"type":"text","text":"%s"}}]}}`, rpc.escape(t.session), turn.message,
+			`{{"sessionId":"%s","prompt":[{{"type":"text","text":"%s"}}%s]}}`, rpc.escape(t.session), turn.message, strings.to_string(files),
 		))
 		delete(turn.message)
 		turn.message = ""
+		_free_attachments(turn.attached)
+		turn.attached = nil
 	}
 }
 
-// _tell says in the status line what the conversation waits for.
+// _tell says in the status line what the conversation waits for, and also in
+// that of the conversation which a child belongs to.
 @(private)
 _tell :: proc(t: ^Talk) {
+	defer if t.child != nil do _tell(t.child.root)
 	d := _document(t)
 	if d == nil do return
 	notice := ""
@@ -391,12 +479,14 @@ _tell :: proc(t: ^Talk) {
 	case .Settling: notice = "looking at what changed"
 	case .Over:
 	}
+	else if t.child != nil do notice = _child_state(t)
 	else if t.replay.id != "" do notice = "loading"
 	else if t.state == .Starting || t.state == .Opening do notice = "starting"
-	for q in t.a.questions do if q.talk == t do notice = "asks permission, Ctrl-g p"
+	else do notice = _left_running(t)
+	for q in t.a.questions do if q.talk == t || _root(q.talk) == t do notice = "asks permission, Ctrl-g p" if q.form == nil else "has a question, Ctrl-g p"
 	editor.set_notice(d, notice)
-	d.growing = _turn(t) != nil
-	_show_agents(t.a)
+	d.growing = _turn(t) != nil || t.child != nil && _runs(t)
+	if t.child == nil do _show_agents(t.a)
 }
 
 // _end_turn is for when no more comes for it. A prompt that was never sent
@@ -408,8 +498,9 @@ _end_turn :: proc(t: ^Talk) {
 	_end_questions(t, "the turn is over")
 	_drop_files(t)
 	if turn.phase == .Cancelling do _expect_nothing(t)
+	turn.again ||= turn.phase == .Preparing
 	if turn.phase == .Preparing || turn.before == "" {
-		_close_turn(t, turn.prompt if turn.phase == .Preparing else "")
+		_close_turn(t)
 		return
 	}
 	turn.phase = .Settling
@@ -418,9 +509,10 @@ _end_turn :: proc(t: ^Talk) {
 }
 
 @(private)
-_close_turn :: proc(t: ^Talk, again: string) {
+_close_turn :: proc(t: ^Talk) {
 	SHOWN :: 5
 	turn := _turn(t)
+	again := turn.prompt if turn.again else ""
 	if len(turn.changes) > 0 {
 		t.voice = .None
 		_put_note(t, .Changes, "\n[%d %s changed. :agent-review shows it, :agent-undo takes it back]", len(turn.changes), "file" if len(turn.changes) == 1 else "files")
@@ -456,11 +548,36 @@ _close_turn :: proc(t: ^Talk, again: string) {
 
 @(private)
 _cmd_cancel :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
-	t := _talk_here((^Agent)(data))
+	a := (^Agent)(data)
+	if child := _shown_in(a, e.current); child != nil && child.child != nil {
+		_stop_child(child)
+		return
+	}
+	if term := _terminal_in_view(a); term != nil {
+		if term.process == nil {
+			editor.fail(e, "It is over already")
+			return
+		}
+		term.stopped = true
+		process.stop(term.process)
+		editor.say(e, "Asked the command to stop")
+		return
+	}
+	t := _talk_here(a)
 	turn := _turn(t) if t != nil else nil
 	if t != nil && t.replay.id != "" {
 		_stop_replay(t)
 		editor.say(e, "Not loaded")
+		return
+	}
+	if turn == nil && t != nil && t.state == .Ready && len(t.children) > 0 {
+		_cancel_session(t) // what it does with the results of its children; nothing confirms it
+		_tell(t)
+		return
+	}
+	if turn == nil && t != nil && _running_terminals(t) > 0 {
+		editor.say(e, "Asked %s to stop", "the command" if _running_terminals(t) == 1 else "the commands")
+		_stop_terminals(t)
 		return
 	}
 	if turn == nil {
@@ -475,11 +592,8 @@ _cmd_cancel :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		editor.say(e, "Not sent")
 	case .Running:
 		turn.phase = .Cancelling
-		_notify(t, "session/cancel", fmt.tprintf(`{{"sessionId":"%s"}}`, rpc.escape(t.session)))
-		_end_questions(t, "the turn was stopped")
-		_drop_files(t)
+		_cancel_session(t)
 		_expect_within(t, t.a.cancel_ms)
-		editor.say(e, "Asked %s to stop", t.name)
 		_tell(t)
 	case .Cancelling:
 		editor.say(e, "%s was asked to stop already", t.name)
@@ -555,7 +669,7 @@ _snapshot_done :: proc(data: rawptr) {
 			_delete_all(turn.uncovered)
 			turn.uncovered, job.unknown = job.unknown, nil
 		}
-		_close_turn(t, "")
+		_close_turn(t)
 		return
 	}
 	turn.photographed = true

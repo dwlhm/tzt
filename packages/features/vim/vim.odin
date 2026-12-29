@@ -74,7 +74,11 @@ Vim :: struct {
 	register:      ^rope.Node,
 	linewise:      bool, // the register holds whole lines
 	registers:     [26]Register,
-	pool:          ^rope.Pool,
+	system:        Register, // what the clipboard of the system had when it was last asked
+	asked:         Asked_Paste,
+	drag:          Drag,
+	only_now:      bool, // the keys of the command being typed would do something else later
+	pool:         ^rope.Pool,
 
 	recording:     [dynamic]Recorded, // the command being typed
 	repeatable:    [dynamic]Recorded, // the last one that changed text
@@ -113,6 +117,7 @@ add :: proc(e: ^editor.Editor) -> ^Vim {
 
 remove :: proc(v: ^Vim) {
 	rope.release(v.pool, v.register)
+	rope.release(v.pool, v.system.node)
 	for r in v.registers do rope.release(v.pool, r.node)
 	_forget_keys(&v.recording)
 	_forget_keys(&v.repeatable)
@@ -184,12 +189,21 @@ press :: proc(e: ^editor.Editor, data: rawptr, key: keys.Key) {
 			clear(&v.sel_stack)
 		}
 	}
-	finished := _idle(v)
-	if finished && !v.repeating {
-		if v.changed && len(v.recording) > 0 do v.recording, v.repeatable = v.repeatable, v.recording
+	_finish(v)
+}
+
+// _finish keeps the keys of a command that is over for the dot, if it changed
+// text. Not when they were for a selection of the mouse, or had a paste in them
+// that did not happen.
+@(private)
+_finish :: proc(v: ^Vim) {
+	if !_idle(v) do return
+	if !v.repeating {
+		if v.changed && !v.only_now && len(v.recording) > 0 do v.recording, v.repeatable = v.repeatable, v.recording
 		_forget_keys(&v.recording)
+		v.only_now = false
 	}
-	if finished do v.changed = false
+	v.changed = false
 }
 
 @(private)
@@ -230,6 +244,12 @@ _escape :: proc(e: ^editor.Editor, v: ^Vim) {
 _mouse_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) -> bool {
 	d := e.current
 	#partial switch key.name {
+	case .Mouse_Drag:
+		_drag(e, v, key.row, key.col)
+		return true
+	case .Mouse_Release:
+		_drag_end(e, v)
+		return true
 	case .Mouse_Scroll_Up, .Mouse_Scroll_Down, .Mouse_Click:
 		// The cursor goes elsewhere: what was offered or selected is not there.
 		_cancel_completion(e)
@@ -245,7 +265,9 @@ _mouse_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) -> bool {
 		// The pane that is left must not keep showing a selection.
 		d.view.selection = {}
 		_many_drop(v)
+		v.drag = {}
 		if !editor.click_at(e, key.row, key.col) do return true
+		v.drag.from = _position_of(e.current, e.current.view.cursor)
 		if v.mode != .Insert do _set_mode(e, v, .Normal)
 	case:
 		return false
@@ -258,6 +280,7 @@ _mouse_key :: proc(e: ^editor.Editor, v: ^Vim, key: keys.Key) -> bool {
 		buffer.group_end(&d.buffer)
 		buffer.group_begin(&e.current.buffer)
 	case .Normal: // the command half typed was given up
+		v.only_now = false
 		_forget_keys(&v.recording)
 	}
 	return true

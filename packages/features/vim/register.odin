@@ -3,6 +3,7 @@ package vim
 // Registers: what was copied or deleted last, those with a name, and the
 // clipboard of the system.
 
+import "core:strings"
 import "tzt:editor"
 import "tzt:glyph"
 import "tzt:layout"
@@ -19,13 +20,14 @@ Register :: struct {
 CLIPBOARD_MAX :: 1 << 20
 
 @(private)
-_yank :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, start, end: int, linewise: bool) {
-	_keep(e, v, rope.slice(v.pool, text, start, end), linewise)
+_yank :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, start, end: int, linewise: bool, copied := false) {
+	_keep(e, v, rope.slice(v.pool, text, start, end), linewise, copied)
 }
 
-// _keep puts text, which it takes ownership of, in the register.
+// _keep puts text, which it takes ownership of, in the register. Unless that
+// has a name, what was copied, not deleted, goes to the system as well.
 @(private)
-_keep :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, linewise: bool) {
+_keep :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, linewise: bool, copied := false) {
 	rope.release(v.pool, v.register)
 	v.register = text
 	v.linewise = linewise
@@ -42,7 +44,7 @@ _keep :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, linewise: bool) {
 		slot.linewise = slot.linewise || linewise
 		return
 	}
-	if v.reg_name != '+' do return
+	if v.reg_name != '+' && !copied do return
 	size := rope.length(v.register)
 	if size > CLIPBOARD_MAX {
 		editor.fail(e, "Too much for the system clipboard (%d bytes)", size)
@@ -50,6 +52,60 @@ _keep :: proc(e: ^editor.Editor, v: ^Vim, text: ^rope.Node, linewise: bool) {
 	}
 	resize(&e.clipboard, size)
 	rope.read(v.register, 0, e.clipboard[:])
+	// The end of a line is what tells others that these are whole lines.
+	if linewise && size > 0 && e.clipboard[size - 1] != '\n' do append(&e.clipboard, '\n')
+}
+
+// Asked_Paste is a paste that waits for the clipboard of the system.
+@(private)
+Asked_Paste :: struct {
+	act:      Act,
+	count:    int,
+	document: u64,
+	mode:     Mode,
+	came:     bool, // it waits no more: v.system has it
+	only_now: bool, // what Vim.only_now was
+}
+
+// _waits_for_clipboard tells whether act has to wait for the clipboard of the
+// system, and asks for that. _clipboard_came then does it.
+@(private)
+_waits_for_clipboard :: proc(e: ^editor.Editor, v: ^Vim, act: Act) -> bool {
+	if v.reg_name != '+' || v.asked.came do return false
+	v.asked = {act = act, count = v.count, document = e.current.id, mode = v.mode, only_now = v.only_now}
+	asked := editor.read_clipboard(e, _clipboard_came, v)
+	// The dot asks again. A selection is still there and may be used for
+	// something else, if the paste does not happen.
+	if _is_visual(v) do v.only_now = true
+	else if asked do v.changed = true
+	return true
+}
+
+@(private)
+_clipboard_came :: proc(e: ^editor.Editor, data: rawptr, text: string) {
+	v := (^Vim)(data)
+	_look_again(e, v)
+	defer _see(e, v)
+	asked := v.asked
+	if e.current.id != asked.document || v.mode != asked.mode {
+		editor.fail(e, "The clipboard came too late")
+		return
+	}
+	if text == "" {
+		editor.fail(e, "The clipboard has no text, or the terminal keeps it to itself")
+		return
+	}
+	lines, _ := strings.replace_all(text, "\r\n", "\n", context.temp_allocator)
+	rope.release(v.pool, v.system.node)
+	v.system = {rope.from_bytes(v.pool, transmute([]u8)lines), strings.has_suffix(lines, "\n")}
+
+	v.count, v.reg_name, v.asked.came = asked.count, '+', true
+	t := text_of(e)
+	if _is_visual(v) do _visual_action(e, v, &t, asked.act, 0)
+	else do _action(e, v, &t, asked.act)
+	v.asked.came = false
+	v.changed, v.only_now = true, asked.only_now
+	_finish(v)
 }
 
 @(private)
@@ -70,6 +126,8 @@ _paste :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, below: bool) {
 	} else if v.reg_name >= 'A' && v.reg_name <= 'Z' {
 		r := v.registers[v.reg_name - 'A']
 		src, linewise = r.node, r.linewise
+	} else if v.reg_name == '+' {
+		src, linewise = v.system.node, v.system.linewise
 	}
 	if src == nil {
 		editor.fail(e, "Nothing to paste")

@@ -418,7 +418,7 @@ _many_operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, operator: rune, care
 		rope.release(v.pool, piece)
 		reached = x.end
 	}
-	if rope.length(taken) > 0 do _keep(e, v, taken, linewise)
+	if rope.length(taken) > 0 do _keep(e, v, taken, linewise, copied = operator == 'y')
 	else do rope.release(v.pool, taken)
 
 	_set_mode(e, v, .Insert if operator == 'c' else .Normal)

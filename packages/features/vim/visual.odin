@@ -155,6 +155,7 @@ _visual_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act, c: rune) 
 		_toggle_case(e, t, start, end)
 		editor.move(d, start)
 	case .Paste:
+		if _waits_for_clipboard(e, v, act) do break
 		// The selection is replaced; what it held is not kept.
 		reg_name := v.reg_name
 		register, linewise := rope.retain(v.register), v.linewise
@@ -209,7 +210,7 @@ _block_action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act, c: rune) -
 		rope.release(v.pool, piece)
 		append(&edits, buffer.Edit{start, end, nil})
 	}
-	_keep(e, v, taken, false)
+	_keep(e, v, taken, false, copied = act == .Yank)
 	_set_mode(e, v, .Normal)
 	if act == .Yank || len(edits) == 0 {
 		editor.move(d, corner)

@@ -6,6 +6,7 @@ package agent
 import "core:encoding/base64"
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem/virtual"
 import "core:slice"
 import "core:strings"
 import "core:unicode/utf8"
@@ -22,8 +23,13 @@ DIFF_MAX :: 2 * 1024 * 1024
 @(private)
 Details :: struct {
 	id, title, kind, status: Maybe(string), // the allocator of the message
+	name:                    Maybe(string),
 	places, input, content:  Maybe(string), // whole lines
+	output:                  Maybe(string),
+	sessions:                [dynamic]string, // that the content leads to; the texts are of the message
+	terminals:               [dynamic]string, // as sessions
 	pictures:                [dynamic][]u8, // the files of those in content, or of what is said
+	names:                   []string, // of the fields of a form, in order; the arena of the message
 }
 
 // _read_details is for rpc.Prepare.
@@ -45,6 +51,9 @@ _read_details :: proc(m: ^rpc.Message) {
 		if what != "tool_call" && what != "tool_call_update" do return
 	case "session/request_permission":
 		call, _ = params["toolCall"].(json.Object)
+	case "elicitation/create":
+		m.extra = new_clone(Details{names = rpc.names_in_order(m.payload, "params", "requestedSchema", "properties", allocator = virtual.arena_allocator(&m.arena))})
+		return
 	case:
 		return
 	}
@@ -52,6 +61,7 @@ _read_details :: proc(m: ^rpc.Message) {
 	details.id = _text_of(call, "toolCallId")
 	if title, ok := _text_of(call, "title").?; ok do details.title = _clone_visible(rpc.one_line(title))
 	if kind, ok := _text_of(call, "kind").?; ok do details.kind = _clone_visible(rpc.one_line(kind))
+	if name, ok := _text_of(call, "name").?; ok do details.name = _clone_visible(rpc.one_line(name))
 	details.status = _text_of(call, "status")
 	b := strings.builder_make(context.temp_allocator)
 	if places, ok := call["locations"].(json.Array); ok {
@@ -67,10 +77,23 @@ _read_details :: proc(m: ^rpc.Message) {
 		_write_value(&b, input, 0)
 		details.input = _take_words(&b)
 	}
+	if output := call["rawOutput"]; output != nil {
+		_write_value(&b, output, 0)
+		details.output = _take_words(&b)
+	}
 	if content, ok := call["content"].(json.Array); ok {
 		for entry in content {
 			block, _ := entry.(json.Object)
-			if type, _ := block["type"].(json.String); type == "content" && _read_picture(&details, block["content"]) do continue
+			type, _ := block["type"].(json.String)
+			if type == "content" && _read_picture(&details, block["content"]) do continue
+			if type == "session" {
+				append(&details.sessions, _text_of(block, "sessionId").? or_else "")
+				continue
+			}
+			if type == "terminal" {
+				append(&details.terminals, _text_of(block, "terminalId").? or_else "")
+				continue
+			}
 			_write_content(&b, entry)
 		}
 		details.content = _take_words(&b)
@@ -97,7 +120,9 @@ _free_details :: proc(extra: rawptr) {
 	details := (^Details)(extra)
 	for file in details.pictures do delete(file)
 	delete(details.pictures)
-	for text in ([?]Maybe(string){details.title, details.kind, details.places, details.input, details.content}) {
+	delete(details.sessions)
+	delete(details.terminals)
+	for text in ([?]Maybe(string){details.title, details.kind, details.name, details.places, details.input, details.content, details.output}) {
 		if made, ok := text.?; ok do delete(made)
 	}
 	free(details)

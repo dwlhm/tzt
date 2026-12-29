@@ -59,7 +59,7 @@ everything_else_is_a_no :: proc(t: ^testing.T) {
 	begin(t, &s, "agent-no", `
 def turn(text):
     if text == "none": ask("session/request_permission", toolCall={"toolCallId": "9"}, options=[])
-    elif text == "odd": ask("terminal/create", command="ls")
+    elif text == "odd": ask("fs/delete_file", path=f"{work}/x")
     elif text == "vanish":
         send({"id": 99, "method": "session/request_permission", "params": {"sessionId": "s1", "toolCall": {"toolCallId": "1"}, "options": [{"optionId": "y", "name": "Yes", "kind": "allow_once"}]}})
         sys.exit(1)

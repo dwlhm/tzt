@@ -161,7 +161,7 @@ _action :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, act: Act) {
 		editor.insert(e, start, start, "\n")
 		editor.insert(e, start, start, indent)
 	case .Paste, .Paste_Before:
-		_paste(e, v, t, act == .Paste)
+		if !_waits_for_clipboard(e, v, act) do _paste(e, v, t, act == .Paste)
 	case .Join:
 		_join(e, t, line, min(line + max(count - 1, 1), layout.last_line(d.text)))
 	case .Toggle_Case:

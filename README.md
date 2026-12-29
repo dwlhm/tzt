@@ -16,7 +16,8 @@ control blocks, `aa`/`ia` for arguments, and `]f`/`[f`, `]c`/`[c` to jump
 between them), `v V Ctrl-v` (with `+`/`-` or `Enter`/`Backspace` for
 incremental structural selection), `.`, `u` (persisted across sessions in
 `~/.local/state/tzt/undo`), `Ctrl-r`, `"a`–`"z` / `"A`–`"Z` named registers,
-`"+y` for the system clipboard, `p P`, `/ ? n N *`, and `Ctrl-p` (`:pick`) for
+`y` also copies to the system clipboard, as does dragging with the mouse, and
+`"+p` pastes from it, `p P`, `/ ? n N *`, and `Ctrl-p` (`:pick`) for
 interactive fuzzy file picking. `:w :q :wq :e name :42 :!cmd :r !cmd :set`,
 with `!` to insist.
 For a complete beginner-friendly guide, see [docs/guide.md](docs/guide.md).

@@ -147,6 +147,28 @@ invalid_syntax_reports_error :: proc(t: ^testing.T) {
 }
 
 @(test)
+what_agents_are_given :: proc(t: ^testing.T) {
+	dir := with_config(t, "config-agents", "agent one prog\nagent-directory one /usr\nagent-instructions one ~/rules.md\nmcp files KEY=v /bin/files -x\n")
+	defer cleanup(dir)
+	k: testkit.Kit
+	testkit.start(&k)
+	defer testkit.stop(&k)
+	testing.expect(t, !k.e.message.error, k.e.message.text)
+	testing.expect_value(t, len(k.features.agent.servers), 1)
+	testing.expect_value(t, len(k.features.agent.recipes[0].directories), 1)
+
+	for bad, i in ([?]string{"mcp x KEY=hush\n", "agent-directory nobody /usr\n", "agent one prog\nagent-instructions one\n"}) {
+		other := with_config(t, fmt.tprintf("config-agents-%d", i), bad)
+		defer cleanup(other)
+		l: testkit.Kit
+		testkit.start(&l)
+		defer testkit.stop(&l)
+		testing.expect(t, l.e.message.error, bad)
+		testing.expect(t, !strings.contains(l.e.message.text, "hush"), "a key is shown")
+	}
+}
+
+@(test)
 clean_teardown :: proc(t: ^testing.T) {
 	dir := with_config(t, "config-teardown", "map INSERT jk <Esc>\nmap NORMAL ; :\n")
 	defer cleanup(dir)

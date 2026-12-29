@@ -40,7 +40,7 @@ def turn(text):
 	has(&s, text, "x.txt:2\n* completed: Run tests\n  all<U+202E> good<U+001B>[31m\n  /d.txt:1\n  @@ -1,2 +1,2 @@\n   a\n  -b\n  +c\n")
 	testing.expect(t, strings.has_suffix(text, "\n=== you ===\n\n"))
 	log := logged(&s)
-	has(&s, log, `"clientCapabilities": {"fs": {"readTextFile": true, "writeTextFile": true}, "terminal": false}`)
+	has(&s, log, `"clientCapabilities": {"fs": {"readTextFile": true, "writeTextFile": true}, "terminal": true, "auth": {"terminal": true}, "elicitation": {"form": {}, "url": {}}, "plan": {}, "session": {"configOptions": {"boolean": {}}, "notices": {}, "compaction": {}}, "subagents": {}}`)
 	has(&s, log, fmt.tprintf(`session/new {{"cwd": "%s", "mcpServers": []}}`, s.dir))
 	has(&s, log, `"prompt": [{"type": "text", "text": "first question"}]`)
 
@@ -425,20 +425,45 @@ a_login :: proc(t: ^testing.T) {
 	s: Stage
 	begin(t, &s, "agent-login", `
 login = "Please log in"
-methods = [{"id": "web", "name": "Browser", "description": "opens a page"}, {"id": "tty", "name": "Shell", "type": "terminal"}]
+methods = [{"id": "web", "name": "Browser", "description": "opens a page"}, {"id": "odd", "name": "Ritual", "type": "candles"}]
 def turn(text): say("in"); return "end_turn"
 `)
 	defer end(&s)
 	say(&s, "hello")
 	till(&s, "[demo needs a login: Please log in]\n  :agent-login web   Browser: opens a page\n")
 	over(&s)
-	has_not(&s, words(talk(&s)), "tty")
+	has_not(&s, words(talk(&s)), "Ritual") // tzt does not know how
 	has_not(&s, logged(&s), "authenticate")
 	testkit.send(&s, ":agent-login\r")
 	till_says(&s, "has logged in")
 	testkit.send(&s, ":w\r")
 	till(&s, "\nin\n")
 	over(&s)
+}
+
+@(test)
+a_prompt_that_needs_a_login_first_is_kept :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-expired", `
+methods = [{"id": "web", "name": "Browser"}]
+def turn(text): return Exception("expired") if login != None or not os.path.exists(f"{here}/in") else "end_turn"
+real = send
+def send(m):
+    if "error" in m: m["error"]["code"] = -32000
+    real(m)
+`)
+	defer end(&s)
+	say(&s, "hello there")
+	till(&s, "[demo needs a login: expired]")
+	over(&s)
+	testing.expect(t, strings.has_suffix(words(talk(&s)), "=== you ===\nhello there\n\n"), words(talk(&s)))
+	tell(&s, "in")
+	testkit.send(&s, ":agent-login\r")
+	till_says(&s, "has logged in")
+	testkit.send(&s, ":w\r")
+	till_true(&s, proc(s: ^Stage, _: string) -> bool {return strings.count(logged(s), "session/prompt") == 2}, "the prompt again")
+	over(&s)
+	testing.expect_value(t, strings.count(words(talk(&s)), "hello there"), 2)
 }
 
 @(test)

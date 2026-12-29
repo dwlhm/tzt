@@ -39,6 +39,7 @@ Outcome :: enum {
 	Open,
 	Good,
 	Bad,
+	Stopped, // the person wanted no more of it
 }
 
 // Passage is a part of a conversation. It goes to the start of the next one.
@@ -112,7 +113,7 @@ _repaint :: proc(page: ^Page, index: int) {
 @(private)
 _on_look :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
-	for t in a.talks do if t.document == d.id {
+	if t := _shown_in(a, d); t != nil {
 		for i in 0 ..< len(t.area.page.parts) do _repaint(&t.area.page, i)
 		_show_page(t, d)
 	}
@@ -144,8 +145,8 @@ _show_page :: proc(t: ^Talk, d: ^editor.Document) {
 	page.dirty = max(int)
 	markup.show_whole(d, &page.whole, ..pieces)
 
-	// The last part may still grow, and is read while it does.
-	for &part, i in page.parts do if !part.folded && i + 1 < len(page.parts) {
+	// The newest part may still grow, and is read while it does.
+	for &part, i in page.parts do if !part.folded && i + 1 < len(page.parts) && i != _newest(t) {
 		#partial switch part.kind {
 		case .Thought:
 		case .Work, .Result:
@@ -285,6 +286,8 @@ TOOL_ICONS := [?]struct {
 	{"execute", "🔧", "$"},
 	{"think", "💭", "◇"},
 	{"fetch", "🌐", "↓"},
+	{"subagent", "🧩", "⧉"},
+	{"terminal", "💻", "$"},
 }
 
 // PICTURE starts the line of a picture that the agent sent.
@@ -316,6 +319,7 @@ _render_work :: proc(out: ^markup.Out, text: string, look: markup.Look, data: ra
 			case .Open:
 			case .Good: frame.behind, frame.behind_style = " ✓", theme.good
 			case .Bad: frame.behind, frame.behind_style = " ✗ failed", theme.bad
+			case .Stopped: frame.behind, frame.behind_style = " ■ stopped", theme.faint
 			}
 		case strings.has_prefix(body, "? "):
 			markup.put_swap(out, line.start, line.start + 2, _icon(look, "❓", "?"), theme.warn)
@@ -341,6 +345,10 @@ _render_step :: proc(out: ^markup.Out, line: markup.Line, body: string, look: ma
 	case colon != "" && word == "failed":
 		markup.put_swap(out, line.start, start, "✗ ", theme.bad)
 		markup.put_span(out, start, line.end, theme.bad)
+		return
+	case colon != "" && word == STOPPED:
+		markup.put_swap(out, line.start, start, "■ ", theme.faint)
+		markup.put_span(out, start, line.end, theme.faint)
 		return
 	case strings.has_prefix(body, REFUSED):
 		markup.put_swap(out, line.start, line.start + 2, "✗ ", theme.bad)

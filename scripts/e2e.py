@@ -24,7 +24,8 @@ def check(ok, what):
 class Terminal:
     """A screen of cells that understands what tzt sends."""
 
-    def __init__(self, args, rows=24, columns=80, env=None, cwd=None):
+    def __init__(self, args, rows=24, columns=80, env=None, cwd=None, signals=False):
+        """signals: Ctrl-c is one for what runs in it, as in a real terminal."""
         self.rows, self.columns = rows, columns
         self.raw = bytearray()
         self.master, slave = pty.openpty()
@@ -32,7 +33,8 @@ class Terminal:
         self.before = termios.tcgetattr(slave)
         self.started = time.perf_counter()
         self.process = subprocess.Popen([BINARY, *args], stdin=slave, stdout=slave, stderr=slave,
-                                        start_new_session=True, env={**os.environ, **(env or {})}, cwd=cwd)
+                                        start_new_session=True, env={**os.environ, **(env or {})}, cwd=cwd,
+                                        preexec_fn=(lambda: fcntl.ioctl(0, termios.TIOCSCTTY, 0)) if signals else None)
         self.spawned = time.perf_counter()
         self.slave = slave
         # macOS inspects a new binary on its first start, so wait for output.
@@ -47,7 +49,7 @@ class Terminal:
             return False
         data = os.read(self.master, 1 << 16)
         self.raw += data
-        return True
+        return data != b""
 
     def frame(self, timeout=5.0):
         """Reads up to the end of the next frame."""
@@ -102,13 +104,19 @@ class Terminal:
 
 
 def given_back(t):
-    return (termios.tcgetattr(t.slave)[:4] == t.before[:4] and t.raw.rstrip().endswith(b"\x1b[?1049l")
+    return (termios.tcgetattr(t.master)[:4] == t.before[:4] and t.raw.rstrip().endswith(b"\x1b[?1049l")
             and b"\x1b[<u" in t.raw and b"\x1b[?2004l" in t.raw)
 
 
 # An agent that has much to choose from and to tell, and answers until it is ended.
 AGENT = r'''
-import json, sys, threading, time
+import json, os, sys, threading, time
+if sys.argv[1:2] == ["login"]:
+    who = input('Who are you? ')
+    if who == "crash":
+        import tty; tty.setraw(0); os.kill(os.getpid(), 9)
+    open("login", "w").write(f"{who} {os.environ['AS']} {sys.stdout.isatty()}")
+    sys.exit(int(sys.argv[2]))
 def send(message): sys.stdout.write(json.dumps({"jsonrpc": "2.0", **message}) + "\n"); sys.stdout.flush()
 def tell(session, what, **more): send({"method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": what, **more}}})
 def say(session, text, who="agent"): tell(session, who + "_message_chunk", content={"type": "text", "text": text})
@@ -122,7 +130,7 @@ for line in sys.stdin:
     m = json.loads(line); id, params = m.get("id"), m.get("params") or {}
     result, session = {}, params.get("sessionId")
     match m.get("method"):
-        case "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}}}, "authMethods": []}
+        case "initialize": result = {"protocolVersion": 1, "agentCapabilities": {"loadSession": True, "sessionCapabilities": {"list": {}}}, "authMethods": [{"id": how, "name": how, "type": "terminal", "args": ["login", code], "env": {"AS": "tester"}} for how, code in (("good", "0"), ("bad", "3"))]}
         case "session/new": count += 1; session = f"new{count}"; result = {"sessionId": session, **SETTINGS}
         case "session/list": result = {"sessions": [{"sessionId": f"s{i}", "cwd": params["cwd"], "title": f"Talk {i}", "updatedAt": f"2020-01-01T00:{(199 - i) // 60:02}:{(199 - i) % 60:02}Z"} for i in range(200)]}
         case "session/load":
@@ -165,6 +173,33 @@ with tempfile.TemporaryDirectory() as name:
     t.send(":wq\r")
     check(t.end() == 0 and given_back(t), ":wq saves, exits 0 and gives the terminal back")
     check(len(source.read_text().splitlines()) == 19999, "the last change is on disk")
+
+    # The clipboard belongs to the terminal: it gets text, and is asked for it.
+    note = dir / "note.txt"
+    note.write_text("one two\nthree\n")
+    t = Terminal([str(note)], env=env)
+    t.settle()
+    copies = lambda text: b"\x1b]52;c;" + base64.b64encode(text) + b"\x1b\\"
+    t.send("yy"); t.settle()
+    check(copies(b"one two\n") in t.raw, "y copies to the clipboard of the system")
+    column = t.screen()[0].index("two") + 1
+    t.send(f"\x1b[<0;{column};1M\x1b[<32;{column + 2};1M\x1b[<0;{column + 2};1m"); t.settle()
+    check(copies(b"two") in t.raw and b"\x1b[?1002h" in t.raw, "dragging the mouse copies, too")
+    t.send('\x1b[27u"+px'); t.settle()
+    check(b"\x1b]52;c;?\x1b\\" in t.raw and "one two" in t.screen()[0], '"+p asks the terminal, and keys wait')
+    answer = copies(b"dd from elsewhere!")
+    t.send(answer[:20]); t.settle(0.4); t.send(answer[20:]); t.settle()
+    check("one twodd from elsewhere" in t.screen()[0] and "!" not in t.screen()[0], "what it has is pasted, then the keys go on")
+    t.send(answer); t.settle()
+    check("three" in t.screen()[1], "an answer that comes too late is no command")
+    t.send("\x1b]52;c;=\x07"); t.settle(); t.send('"+p'); t.settle(); t.send("\x1b]52;c;=\x07"); t.settle()
+    check(t.process.poll() is None and "three" in t.screen()[1], "nor does one that makes no sense do harm")
+    seen = len(t.raw)
+    t.send('yy"+p'); t.settle()
+    check(0 <= t.raw.find(b"\x1b]52;c;b", seen) < t.raw.find(b"\x1b]52;c;?", seen), "what was copied is given before asking for it")
+    t.send("\x1b[27u"); t.settle()
+    t.send(":q!\r")
+    check(t.end() == 0 and given_back(t) and b"\x1b[?1002l" in t.raw, "and the mouse is given back")
 
     t = Terminal([str(work)], env=env)
     t.settle()
@@ -394,6 +429,32 @@ with tempfile.TemporaryDirectory() as name:
     check("1 answering" in "\n".join(t.screen()), "which it still does")
     t.send("\x1b"); t.settle(0.03); t.send(":q!\r")
     check(t.end() == 0, "leaving ends the agents")
+
+    # A login that needs the terminal gets it, and gives it back.
+    t = Terminal([str(source)], env={**env, "TZT_CONFIG": str(with_agent)}, cwd=work, signals=True)
+    t.settle(); t.send(":agent\r"); t.settle(0.5)
+    t.send(":agent-login bad\r"); t.settle(); t.send("G\r"); t.settle(0.5)
+    check("Who are you?" in "\n".join(t.screen()) and termios.tcgetattr(t.slave)[3] & termios.ECHO, "a login gets the terminal")
+    t.send("me\r"); t.settle(0.5)
+    check("exit code 3" in t.screen()[-1], "one that fails is told")
+    t.send(":agent-login bad\r"); t.settle(); t.send("G\r"); t.settle(0.5)
+    t.send("crash\r"); t.settle(0.5)
+    check("signal 9" in t.screen()[-1], "so is one that crashes, with the terminal raw")
+    t.send(":agent-login good\r"); t.settle(); t.send("G\r"); t.settle(0.5)
+    t.send("\x03"); t.settle(0.5)
+    check("did not log in" in t.screen()[-1] and t.process.poll() is None, "Ctrl-c ends the login alone")
+    t.send(":agent-login good\r"); t.settle(); t.send("G\r"); t.settle(0.5)
+    t.send("you\r"); t.settle(1.0)
+    check("has logged in" in t.screen()[-1] and (work / "login").read_text() == "you tester True", "one that is done starts the agent anew")
+    t.send("Gotyped\x1b"); t.settle()
+    check("typed" in "\n".join(t.screen()), "and the keys belong to the editor again")
+    t.send(":q!\r")
+    check(t.end() == 0 and given_back(t), "and leaving gives the terminal back")
+    t = Terminal([str(source)], env={**env, "TZT_CONFIG": str(with_agent)}, cwd=work, signals=True)
+    t.settle(); t.send(":agent\r"); t.settle(0.5)
+    t.send(":agent-login good\r"); t.settle(); t.send("G\r"); t.settle(0.5)
+    os.kill(t.process.pid, signal.SIGTERM)
+    check(t.end() is not None and given_back(t), "a signal to end is heard during a login")
 
 print(f"{len(failures)} failed")
 sys.exit(1 if failures else 0)

@@ -26,11 +26,11 @@ ANSWER_MS :: 250
 INITIAL_WAIT_MS :: 2
 
 // Alternate screen, kitty keys (so Escape is never ambiguous), bracketed paste,
-// mouse buttons reported in SGR form.
+// mouse buttons, and moves while one is down, reported in SGR form.
 @(private)
-ENTER :: "\x1b[?1049h\x1b[>1u\x1b[?2004h\x1b[?1000h\x1b[?1006h"
+ENTER :: "\x1b[?1049h\x1b[>1u\x1b[?2004h\x1b[?1002h\x1b[?1006h"
 @(private)
-LEAVE :: "\x1b[?1006l\x1b[?1000l\x1b[?2004l\x1b[<u\x1b[0 q\x1b[?25h\x1b[?1049l"
+LEAVE :: "\x1b[?1006l\x1b[?1002l\x1b[?2004l\x1b[<u\x1b[0 q\x1b[?25h\x1b[?1049l"
 
 @(private)
 IN :: posix.FD(0)
@@ -71,7 +71,9 @@ run :: proc(e: ^editor.Editor) -> Exit {
 	defer keys.destroy(&decoder)
 	pictures: Pictures
 	empty_reads := 0
+	fed := time.tick_now() // when the last input came
 	for !e.quit {
+		if !_run_outside(e) do return .Hung_Up
 		_send(editor.draw(e))
 		_send_clipboard(e)
 		_ask(&pictures, e, &decoder)
@@ -85,7 +87,8 @@ run :: proc(e: ^editor.Editor) -> Exit {
 			{fd = signals[0], events = {.IN}},
 		}
 		timeout := i32(-1)
-		if keys.waiting(&decoder) do timeout = ANSWER_MS if decoder.asked else ESCAPE_MS
+		pause := i32(ANSWER_MS if decoder.asked || editor.reads_clipboard(e) else ESCAPE_MS)
+		if keys.waiting(&decoder) do timeout = pause
 		if t := editor.timeout_ms(e); t >= 0 && (timeout < 0 || t < timeout) {
 			timeout = t
 		}
@@ -94,9 +97,7 @@ run :: proc(e: ^editor.Editor) -> Exit {
 		if ready < 0 do continue // a signal; it is in the pipe
 
 		if .IN in polls[2].revents {
-			received: [16]u8
-			n := posix.read(signals[0], &received[0], len(received))
-			for signal in received[:max(n, 0)] do if posix.Signal(signal) != SIGWINCH do return .Hung_Up
+			if _told_to_end() do return .Hung_Up
 			_measure(e)
 		}
 		if .IN in polls[0].revents {
@@ -107,13 +108,22 @@ run :: proc(e: ^editor.Editor) -> Exit {
 			empty_reads = empty_reads + 1 if n == 0 else 0
 			if empty_reads > 1 do return .Hung_Up
 			if n > 0 do keys.feed(&decoder, bytes[:n])
+			fed = time.tick_now()
 		} else if polls[0].revents != {} {
 			return .Hung_Up
 		}
+		// The wait may have ended for a timer, long before the pause was over.
+		settled := ready == 0 && time.tick_since(fed) >= time.Duration(pause) * time.Millisecond
 		for !e.quit {
-			key := keys.next(&decoder, settle = ready == 0) or_break
-			if key.name == .Reply do _answered(&pictures, e, &decoder, key.text)
-			else do editor.press(e, key)
+			key := keys.next(&decoder, settled) or_break
+			switch {
+			case key.name != .Reply:
+				editor.press(e, key)
+			case strings.has_prefix(key.text, keys.REPLY_CLIPBOARD):
+				_take_clipboard(e, key.text[len(keys.REPLY_CLIPBOARD):])
+			case:
+				_answered(&pictures, e, &decoder, key.text)
+			}
 		}
 		if .IN in polls[1].revents do editor.collect(e)
 		editor.tick(e)
@@ -149,11 +159,31 @@ _send :: proc(bytes: []u8) {
 }
 
 @(private)
+ASK_CLIPBOARD :: "\x1b]52;c;?\x1b\\"
+
+// _take_clipboard takes the answer to ASK_CLIPBOARD: "c;" and base64. One that
+// nobody asked for counts for nothing.
+@(private)
+_take_clipboard :: proc(e: ^editor.Editor, answer: string) {
+	if !editor.reads_clipboard(e) do return
+	_, _, encoded := strings.partition(answer, ";")
+	// The decoder does not survive an answer that is all padding.
+	text, err := base64.decode(strings.trim_right(encoded, "="), allocator = context.temp_allocator)
+	editor.clipboard_came(e, string(text) if err == nil else "")
+}
+
+@(private)
 _send_clipboard :: proc(e: ^editor.Editor) {
-	if len(e.clipboard) == 0 do return
-	encoded, _ := base64.encode(e.clipboard[:], allocator = context.temp_allocator)
-	_send(transmute([]u8)strings.concatenate({"\x1b]52;c;", encoded, "\x1b\\"}, context.temp_allocator))
-	clear(&e.clipboard)
+	if len(e.clipboard) > 0 {
+		encoded, _ := base64.encode(e.clipboard[:], allocator = context.temp_allocator)
+		_send(transmute([]u8)strings.concatenate({"\x1b]52;c;", encoded, "\x1b\\"}, context.temp_allocator))
+		clear(&e.clipboard)
+	}
+	// Keys wait after a question, so what was copied was copied before it.
+	if e.clipboard_read.wanted {
+		e.clipboard_read.wanted = false
+		_send(transmute([]u8)string(ASK_CLIPBOARD))
+	}
 }
 
 @(private)
@@ -169,16 +199,26 @@ _leave :: proc "contextless" () {
 SIGWINCH :: posix.Signal(28)
 
 @(private)
+_notice :: proc "c" (signal: posix.Signal) {
+	byte := [1]u8{u8(signal)}
+	posix.write(signals[1], &byte[0], 1)
+}
+
+// _told_to_end takes the signals out of the pipe. The others only wake.
+@(private)
+_told_to_end :: proc() -> (told: bool) {
+	received: [16]u8
+	n := posix.read(signals[0], &received[0], len(received))
+	for signal in received[:max(n, 0)] do told ||= posix.Signal(signal) != SIGWINCH && posix.Signal(signal) != .SIGCHLD
+	return
+}
+
+@(private)
 _catch_signals :: proc() {
 	ignore := posix.sigaction_t{sa_handler = auto_cast posix.SIG_IGN}
 	posix.sigaction(.SIGPIPE, &ignore, nil)
 
-	notice := posix.sigaction_t {
-		sa_handler = proc "c" (signal: posix.Signal) {
-			byte := [1]u8{u8(signal)}
-			posix.write(signals[1], &byte[0], 1)
-		},
-	}
+	notice := posix.sigaction_t{sa_handler = _notice}
 	for signal in ([]posix.Signal{SIGWINCH, .SIGTERM, .SIGHUP, .SIGINT}) do posix.sigaction(signal, &notice, nil)
 
 	crash := posix.sigaction_t {

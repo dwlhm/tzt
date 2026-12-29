@@ -89,7 +89,11 @@ the_log_never_says_too_little :: proc(t: ^testing.T) {
 		for b.version < 3 * LOG_MAX {
 			if b.version % 16 == 0 && (len(known) == 0 || known[len(known) - 1].version != b.version) do append(&known, Known{b.version, content(b.text)})
 			size := rope.length(b.text)
-			switch rand.int_max(9) {
+			switch rand.int_max(10) {
+			case 9:
+				node := rope.from_bytes(&pool, transmute([]u8)rand.choice(PIECES))
+				buffer.extend_at(&b, rand.int_max(size + 1), node)
+				rope.release(&pool, node)
 			case 0:
 				buffer.undo(&b)
 			case 1:

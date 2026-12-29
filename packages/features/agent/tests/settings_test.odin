@@ -9,7 +9,7 @@ import "tzt:testkit"
 // The options depend on each other, as those of real agents do.
 @(private = "file")
 OPTIONS :: `
-now = {"model": "big", "deep": "high", "how": "ask"}
+now = {"model": "big", "deep": "high", "how": "ask", "beep": True}
 def options():
     deep = ["low", "high"] if now["model"] == "big" else ["low"]
     if now["deep"] not in deep: now["deep"] = "low"
@@ -17,7 +17,8 @@ def options():
         {"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": now["model"], "options": [{"group": "g", "name": "G", "options": [{"value": "big", "name": "Big One"}, {"value": "small", "name": "Sm\u202eall"}]}]},
         {"id": "deep", "name": "Thinking", "category": "thought_level", "type": "select", "currentValue": now["deep"], "options": [{"value": v, "name": v.title()} for v in deep]},
         {"id": "how", "name": "Mode", "category": "mode", "type": "select", "currentValue": now["how"], "options": [{"value": "ask", "name": "Ask", "description": "asks first"}, {"value": "auto", "name": "Auto"}, {"value": "broken", "name": "Broken"}]},
-        {"id": "beep", "name": "Beep", "type": "boolean", "currentValue": True}]}
+        {"id": "beep", "name": "Beep", "type": "boolean", "currentValue": now["beep"]},
+        {"id": "odd", "name": "Odd", "type": "_new", "currentValue": 1}]}
 offer = options()
 def other(method, params):
     if params.get("value") == "broken": return Exception("not today")
@@ -57,7 +58,8 @@ what_an_agent_offers_can_be_set :: proc(t: ^testing.T) {
 	testing.expect_value(t, s.e.current.path, "agent://demo/settings")
 	text := testkit.text(&s)
 	has(&s, text, "\nModel\n  ● Big One\n  ○ Sm<U+202E>all\n\nThinking\n  ○ Low\n  ● High\n\nMode\n  ● Ask     asks first\n  ○ Auto\n")
-	has_not(&s, text, "Beep")
+	has(&s, text, "\nBeep\n  ● On\n  ○ Off\n")
+	has_not(&s, text, "Odd") // of a type that nobody knows
 	testkit.send(&s, "k\r")
 	testing.expect_value(t, strings.count(logged(&s), "session/set_config_option"), 0)
 	testkit.send(&s, "gg/all\r\r")
@@ -87,6 +89,10 @@ what_an_agent_offers_can_be_set :: proc(t: ^testing.T) {
 	over(&s)
 	testing.expect_value(t, d.traits[1], "· Auto")
 	has(&s, words(d), "[mode: auto]")
+
+	testkit.send(&s, ":agent-set beep off\r")
+	till_says(&s, "Beep is Off")
+	has(&s, logged(&s), `{"sessionId": "s1", "configId": "beep", "type": "boolean", "value": false}`)
 }
 
 @(test)

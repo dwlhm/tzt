@@ -57,6 +57,7 @@ Process :: struct {
 	handlers:  Handlers,
 	job:       ^jobs.Job,
 	argv:      []string,
+	added:     []string, // NAME=value, to the environment
 	cwd:       string,
 	end:      End,
 	abandoned: bool, // owner's thread only
@@ -87,14 +88,17 @@ Message :: struct {
 
 // start runs argv (found in PATH, without a shell) in cwd; "" is the working
 // directory. Problems are reported to ended, never here. The process returned
-// is valid until ended returns.
-start :: proc(q: ^jobs.Queue, argv: []string, cwd: string, handlers: Handlers) -> ^Process {
+// is valid until ended returns. Its environment is that of this process, with
+// what is in added, each NAME=value.
+start :: proc(q: ^jobs.Queue, argv: []string, cwd: string, handlers: Handlers, added: []string = nil) -> ^Process {
 	assert(len(argv) > 0, "process: nothing to run")
 	p := new(Process)
 	p.handlers = handlers
 	p.cwd = strings.clone(cwd)
 	p.argv = make([]string, len(argv))
 	for argument, i in argv do p.argv[i] = strings.clone(argument)
+	p.added = make([]string, len(added))
+	for variable, i in added do p.added[i] = strings.clone(variable)
 	problem: posix.Errno
 	p.queue, problem = events.open()
 	if problem != nil do p.end = {.Not_Started, 0, strings.clone_from(posix.strerror(problem))}
@@ -198,6 +202,8 @@ _done :: proc(data: rawptr) {
 	events.close(p.queue)
 	for argument in p.argv do delete(argument)
 	delete(p.argv)
+	for variable in p.added do delete(variable)
+	delete(p.added)
 	delete(p.cwd)
 	delete(p.end.problem)
 	delete(p.input)

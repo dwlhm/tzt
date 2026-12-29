@@ -184,6 +184,10 @@ _parse_line :: proc(c: ^Config, e: ^editor.Editor, raw: string) {
 		_forward_config(e, raw, rest, "source-config", require_dot = false)
 	case "agent":
 		_forward_config(e, raw, rest, "agent-config", require_dot = false)
+	case "agent-directory", "agent-instructions":
+		_forward_config(e, raw, rest, cmd, require_dot = false)
+	case "mcp":
+		editor.run(e, "agent-server", rest) // it says what is wrong, without the keys in it
 	case "set":
 		_parse_set(e, raw, rest)
 	case:

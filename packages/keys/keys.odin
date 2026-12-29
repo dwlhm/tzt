@@ -24,6 +24,8 @@ Name :: enum u8 {
 	Page_Up,
 	Page_Down,
 	Mouse_Click, // the left button went down at Key.row, Key.col
+	Mouse_Drag, // and is there now, still down
+	Mouse_Release, // and went up there
 	Mouse_Scroll_Up,
 	Mouse_Scroll_Down,
 	Reply, // no key: Key.text is what the terminal answered
@@ -87,6 +89,16 @@ next :: proc(d: ^Decoder, settle := false) -> (key: Key, ok: bool) {
 				size = len(rest) // no terminal says that much
 			}
 		}
+		if size == 0 {
+			// Never keys, also when the answer comes after nobody waits for it:
+			// they would be commands.
+			if strings.has_prefix(rest, REPLY_CLIPBOARD) {
+				key, size, known = _decode_clipboard(rest, settle)
+				if size == 0 do return {}, false
+			} else if !settle && strings.has_prefix(REPLY_CLIPBOARD, rest) {
+				return {}, false
+			}
+		}
 		if size == 0 do key, size, known = _decode(rest)
 		if size == 0 {
 			if !settle || strings.has_prefix(rest, PASTE_START) do return {}, false
@@ -107,6 +119,30 @@ REPLY_MAX :: 1024
 REPLY_NAME :: "\x1bP>|"
 REPLY_PICTURE :: "\x1b_G"
 REPLY_KIND :: "\x1b[?"
+
+// REPLY_CLIPBOARD starts what the clipboard has: its name, ";" and base64.
+REPLY_CLIPBOARD :: "\x1b]52;"
+
+// _decode_clipboard reads the answer about the clipboard, which may be long
+// and slow. Size 0: its end is not there yet. Another key ends it, too.
+@(private)
+_decode_clipboard :: proc(s: string, settle: bool) -> (key: Key, size: int, known: bool) {
+	body := s[len(REPLY_CLIPBOARD):]
+	if bell := strings.index_byte(body, 0x07); bell >= 0 {
+		// An escape before it is looked for only in front of it.
+		body = body[:bell + 1]
+	}
+	escape := strings.index_byte(body, 0x1b)
+	if escape < 0 {
+		if len(body) == 0 || body[len(body) - 1] != 0x07 do return
+		size = len(REPLY_CLIPBOARD) + len(body)
+		return {name = .Reply, text = s[:size - 1]}, size, true
+	}
+	end := len(REPLY_CLIPBOARD) + escape
+	if end + 1 == len(s) do return {}, end if settle else 0, false
+	if s[end + 1] == '\\' do return {name = .Reply, text = s[:end]}, end + 2, true
+	return {}, end, false
+}
 
 // _starts_reply tells whether s is an answer that goes on. Its first bytes may
 // also be a key, and with settle they are.
@@ -225,11 +261,12 @@ _decode_csi :: proc(s: string) -> (key: Key, size: int, known: bool) {
 	return
 }
 
-// _decode_mouse reads "button;column;row", which count from 1. Releases (final
-// 'm') and the buttons tzt has no use for are not known.
+// _decode_mouse reads "button;column;row", which count from 1. The buttons tzt
+// has no use for are not known, nor are releases (final 'm') of others than
+// the left one.
 @(private)
 _decode_mouse :: proc(s: string, final: u8) -> (key: Key, known: bool) {
-	if final != 'M' do return
+	if final != 'M' && final != 'm' do return
 	fields: [3]int
 	rest := s
 	for &field in fields {
@@ -238,12 +275,20 @@ _decode_mouse :: proc(s: string, final: u8) -> (key: Key, known: bool) {
 	}
 	button, col, row := fields[0], fields[1], fields[2]
 	if rest != "" || col < 1 || row < 1 do return
-	switch button {
-	case 0:
+	// A click with Ctrl or Alt means nothing, but one that has begun goes on
+	// and ends whatever else is held down.
+	HELD :: 4 | 8 | 16
+	switch {
+	case final == 'm':
+		if button &~ HELD != 0 do return
+		key.name = .Mouse_Release
+	case button == 0:
 		key.name = .Mouse_Click
-	case 64:
+	case button &~ HELD == 32:
+		key.name = .Mouse_Drag
+	case button == 64:
 		key.name = .Mouse_Scroll_Up
-	case 65:
+	case button == 65:
 		key.name = .Mouse_Scroll_Down
 	case:
 		return

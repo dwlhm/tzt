@@ -105,6 +105,24 @@ named :: proc(info: posix.stat_t, paths: []string) -> bool {
 	return false
 }
 
+FILE_SCHEME :: "file://"
+
+// file_uri writes a whole path as an address. Nothing in it needs an escape in
+// JSON.
+file_uri :: proc(path: string, allocator := context.temp_allocator) -> string {
+	b := strings.builder_make(allocator)
+	strings.write_string(&b, FILE_SCHEME)
+	for c in transmute([]u8)path {
+		switch c {
+		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '.', '_', '~', '/':
+			strings.write_byte(&b, c)
+		case:
+			fmt.sbprintf(&b, "%%%02X", c)
+		}
+	}
+	return strings.to_string(b)
+}
+
 // c_path is valid until the thread's temporary memory is freed.
 c_path :: proc(path: string) -> cstring {
 	return strings.clone_to_cstring(path, context.temp_allocator)

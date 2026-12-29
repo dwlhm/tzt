@@ -50,7 +50,8 @@ Message :: struct {
 	value:   json.Value,
 	garbled: string,
 	extra:   rawptr, // made by Prepare.run
-	arena:   virtual.Arena, // holds all of the above but extra
+	payload: []u8, // the text of value; only during Prepare.run
+	arena:   virtual.Arena, // holds all of the above but extra and payload
 	drop:    proc(extra: rawptr),
 }
 
@@ -203,8 +204,50 @@ read_message :: proc(payload: []u8, prepare := Prepare{}) -> ^Message {
 		m.garbled = strings.clone(string(payload[:min(len(payload), GARBLED_SHOWN)]), arena)
 		return m
 	}
-	if prepare.run != nil do prepare.run(m)
+	if prepare.run != nil {
+		m.payload = payload
+		prepare.run(m)
+		m.payload = nil
+	}
 	return m
+}
+
+// names_in_order returns the names in the object that path leads to, as they
+// are written: json.Object forgets the order. payload is readable JSON.
+names_in_order :: proc(payload: []u8, path: ..string, allocator := context.allocator) -> []string {
+	names := make([dynamic]string, allocator)
+	tokens := json.make_tokenizer(string(payload), .JSON)
+	depth, found := 0, 0 // found is how much of path leads to where the token is
+	here, name := false, false // the next value is on the path; the next string is a name
+	is_object: [MAX_DEPTH + 1]bool
+	for {
+		token, err := json.get_token(&tokens)
+		if err != nil || token.kind == .EOF do return names[:]
+		#partial switch token.kind {
+		case .Open_Brace, .Open_Bracket:
+			if depth == MAX_DEPTH do return names[:]
+			depth += 1
+			is_object[depth] = token.kind == .Open_Brace
+			if here && is_object[depth] do found += 1
+			here, name = false, is_object[depth]
+		case .Close_Brace, .Close_Bracket:
+			if depth == found + 1 do return names[:] // nothing more is on the path
+			depth -= 1
+			name = false
+		case .Comma:
+			here, name = false, is_object[depth]
+		case .String:
+			if !name || depth != found + 1 do continue
+			name = false
+			text, bad := json.unquote_string(token, .JSON, allocator)
+			if bad != nil do return names[:]
+			if found == len(path) do append(&names, text)
+			else {
+				here = text == path[found]
+				delete(text, allocator)
+			}
+		}
+	}
 }
 
 @(private)

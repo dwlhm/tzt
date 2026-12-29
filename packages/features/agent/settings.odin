@@ -31,6 +31,7 @@ Choice :: struct {
 @(private)
 Set_Method :: enum {
 	Option,
+	Switch, // an option that is on or off
 	Mode,
 	Model,
 }
@@ -38,6 +39,10 @@ Set_Method :: enum {
 // The categories of the protocol that are shown in the status line.
 @(private)
 MODEL :: "model"
+@(private)
+MODEL_PART :: "model_config"
+@(private)
+SPEED :: "speed"
 @(private)
 THOUGHT :: "thought_level"
 @(private)
@@ -48,6 +53,8 @@ MODE :: "mode"
 @(private)
 Chosen :: struct {
 	id, value: string,
+	method:    Set_Method,
+	place:     int, // of the setting among those of the agent
 	tries:     int, // in this session, see _choose_again
 }
 
@@ -117,10 +124,15 @@ _learn_settings :: proc(t: ^Talk, from: json.Object) {
 		_free_settings(&t.settings)
 		for entry in options {
 			option, _ := entry.(json.Object)
-			if type, typed := option["type"].(json.String); typed && type != "select" do continue
 			choices := make([dynamic]Choice)
-			_read_choices(&choices, option["options"], "value")
-			_add_setting(t, .Option, option, "id", "currentValue", choices[:])
+			switch type, typed := option["type"].(json.String); {
+			case !typed || type == "select":
+				_read_choices(&choices, option["options"], "value")
+				_add_setting(t, .Option, option, "id", "currentValue", choices[:])
+			case type == "boolean":
+				append(&choices, Choice{strings.clone(YES), strings.clone("On"), ""}, Choice{strings.clone(NO), strings.clone("Off"), ""})
+				_add_setting(t, .Switch, option, "id", "currentValue", choices[:])
+			}
 		}
 	} else {
 		if modes, has := from["modes"].(json.Object); has do _learn_older(t, .Mode, modes, "availableModes", "id", "currentModeId")
@@ -142,7 +154,7 @@ _learn_older :: proc(t: ^Talk, method: Set_Method, from: json.Object, list, id, 
 _add_setting :: proc(t: ^Talk, method: Set_Method, from: json.Object, id, current: string, choices: []Choice) {
 	setting := Setting{method = method, choices = choices}
 	switch method {
-	case .Option:
+	case .Option, .Switch:
 		setting.id = strings.clone(_text_of(from, id).? or_else "")
 		setting.name, setting.category = _read_line(from, "name"), _read_line(from, "category")
 	case .Mode:
@@ -150,7 +162,12 @@ _add_setting :: proc(t: ^Talk, method: Set_Method, from: json.Object, id, curren
 	case .Model:
 		setting.id, setting.name, setting.category = strings.clone(MODEL), strings.clone("Model"), strings.clone(MODEL)
 	}
-	setting.value = strings.clone(_text_of(from, current).? or_else "")
+	if method == .Switch {
+		on, _ := from[current].(json.Boolean)
+		setting.value = strings.clone(YES if on else NO)
+	} else {
+		setting.value = strings.clone(_text_of(from, current).? or_else "")
+	}
 	append(&t.settings, setting)
 }
 
@@ -208,14 +225,22 @@ _show_settings :: proc(t: ^Talk) {
 	d := _document(t)
 	if d == nil do return
 	calm := strings.builder_make(context.temp_allocator)
-	for category in ([?]string{MODEL, THOUGHT}) do if setting := _setting(t, category); setting != nil {
-		fmt.sbprintf(&calm, "%s%s", " · " if strings.builder_len(calm) > 0 else "", _name_of(setting))
+	say :: proc(b: ^strings.Builder, text: string) {
+		if text != "" do fmt.sbprintf(b, "%s%s", " · " if strings.builder_len(b^) > 0 else "", text)
 	}
+	if model := _setting(t, MODEL); model != nil do say(&calm, _name_of(model))
+	for &setting in t.settings do if setting.category == MODEL_PART || setting.category == SPEED {
+		// On and off say nothing without the name of what is.
+		if setting.method != .Switch do say(&calm, _name_of(&setting))
+		else if setting.value == YES do say(&calm, setting.name)
+	}
+	if thought := _setting(t, THOUGHT); thought != nil do say(&calm, _name_of(thought))
 	attention := ""
 	if mode := _setting(t, MODE); mode != nil {
 		if mode.value != t.first_mode do attention = fmt.tprintf("· %s", _name_of(mode))
-		else do fmt.sbprintf(&calm, "%s%s", " · " if strings.builder_len(calm) > 0 else "", _name_of(mode))
+		else do say(&calm, _name_of(mode))
 	}
+	say(&calm, t.usage)
 	editor.set_traits(d, strings.to_string(calm), attention)
 }
 
@@ -223,9 +248,12 @@ _show_settings :: proc(t: ^Talk) {
 @(private)
 _set :: proc(t: ^Talk, setting: ^Setting, value: string) {
 	session, id, to := rpc.escape(t.session), rpc.escape(setting.id), rpc.escape(value)
-	t.asked_for[t.next_id + 1] = {id = strings.clone(setting.id), value = strings.clone(value)}
+	place := 0
+	for &other, i in t.settings do if &other == setting do place = i
+	t.asked_for[t.next_id + 1] = {id = strings.clone(setting.id), value = strings.clone(value), method = setting.method, place = place}
 	switch setting.method {
 	case .Option: _ask(t, .Set, "session/set_config_option", fmt.tprintf(`{{"sessionId":"%s","configId":"%s","value":"%s"}}`, session, id, to))
+	case .Switch: _ask(t, .Set, "session/set_config_option", fmt.tprintf(`{{"sessionId":"%s","configId":"%s","type":"boolean","value":%s}}`, session, id, YES if value == YES else NO))
 	case .Mode: _ask(t, .Set, "session/set_mode", fmt.tprintf(`{{"sessionId":"%s","modeId":"%s"}}`, session, to))
 	case .Model: _ask(t, .Set, "session/set_model", fmt.tprintf(`{{"sessionId":"%s","modelId":"%s"}}`, session, to))
 	}

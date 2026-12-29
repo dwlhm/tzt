@@ -38,7 +38,8 @@ def ask(method, **params):
         elif m.get("id") == this:
             log("answer", m.get("result", m.get("error")))
             return m.get("result")
-def update(what, **more): send({"method": "session/update", "params": {"sessionId": "s1", "update": {"sessionUpdate": what, **more}}})
+def of(session, what, **more): send({"method": "session/update", "params": {"sessionId": session, "update": {"sessionUpdate": what, **more}}})
+def update(what, **more): of("s1", what, **more)
 def say(text, kind="agent_message_chunk"): update(kind, content={"type": "text", "text": text})
 def permit(call, *names): return ask("session/request_permission", toolCall=call, options=[{"optionId": n, "name": n.title(), "kind": n} for n in names])
 def read(path, **more): return ask("fs/read_text_file", path=f"{work}/{path}", **more)
@@ -64,7 +65,7 @@ while True:
     elif method == "session/new":
         if login: send({"id": m["id"], "error": {"code": -32000, "message": login}})
         else: send({"id": m["id"], "result": {"sessionId": "s1", **offer}}); opened()
-    elif method and method.startswith("session/") and "id" in m and method != "session/prompt":
+    elif method in ("logout", "auth/status") or method and method.startswith("session/") and "id" in m and method != "session/prompt":
         result = other(method, m["params"])
         if isinstance(result, Exception): send({"id": m["id"], "error": {"code": -32602, "message": str(result)}})
         else: send({"id": m["id"], "result": result})

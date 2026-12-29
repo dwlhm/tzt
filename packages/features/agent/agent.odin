@@ -19,9 +19,9 @@ import "core:time"
 import "tzt:disk"
 import "tzt:editor"
 import "tzt:jobs"
-import "tzt:markup"
 import "tzt:process"
 import "tzt:rope"
+import "tzt:rpc"
 
 @(private)
 SCHEME :: "agent://"
@@ -33,20 +33,31 @@ TIMER :: "agent"
 Agent :: struct {
 	e:         ^editor.Editor,
 	recipes:   [dynamic]Recipe,
-	talks:     [dynamic]^Talk,
+	servers:   [dynamic]Server, // that every agent gets
+	logging_in: u64, // the document of the conversation whose agent does, in the terminal
+	talks:    [dynamic]^Talk,
 	links:     [dynamic]^Link, // one for each process, until it is gone
 	uses:      u64, // counts them, for Talk.used
 	asked:     int, // numbers the questions
+	born:      int, // numbers the subagents
+	terminals: [dynamic]^Terminal, // the commands that run, and those that can still be seen
+	started:   int, // numbers them
 	questions: [dynamic]^Question, // that have no answer yet, oldest first
+	filling:   Filling,
 	closing:   u64, // a document to close once the key is dealt with
 	// How long an agent may take to start and to stop a turn.
 	start_ms:  int,
 	cancel_ms: int,
+	// How long it may work between turns with what its last subagent found.
+	after_ms:  int,
+	opener:   string, // the program that opens a page in the browser; not owned
 }
 
 @(private)
 Recipe :: struct {
 	name, command: string,
+	directories:   [dynamic]string, // besides the one it works in
+	instructions:  string, // the path of a file, or ""
 	earlier:       [dynamic]Earlier, // the sessions it told last, the latest first
 	listed:        bool, // it was asked for them
 }
@@ -84,7 +95,17 @@ Talk :: struct {
 	garbled:   int,
 	turns:     [dynamic]^Turn,
 	tools:     [dynamic]Tool, // of the turn
-	plan:      string,
+	plans:     [dynamic]Plan,
+	child:     ^Child, // nil: it is a conversation of the person
+	children:  [dynamic]^Talk, // also those of children; owned
+	rested:    Maybe(time.Tick), // when one of them was done last
+	refused:   bool, // the person stopped it: it does nothing more before the next prompt
+	letters:   [dynamic]Letter,
+	letter:    int, // the one that was told of last, or -1
+	message:   string, // the id of the message that is being said, or ""
+	aside:     bool, // something was said above the prompt that is open
+	usage:     string, // for the status line, or ""
+	shortened: Compaction,
 	voice:     Voice,
 	at_start:  bool, // the text ends with a line break
 	touched:   u64, // the state of the document when the turn began
@@ -101,9 +122,12 @@ Talk :: struct {
 	chosen:     [dynamic]Chosen, // by the person, the latest last
 	asked_for:  map[int]Chosen, // by the number of the request; see _set
 	choosing:   int, // the request that _choose_again waits for, or 0
-	can_list:   bool, // the agent tells its earlier sessions
-	can_load:   bool, // and tells one again
-	listing:    int, // the page of that list that is asked for; 0: none is
+	able:       bit_set[Ability],
+	before:     string, // the session of the process before this one, or ""
+	roots:      []string, // where the agent may have files; the first is cwd
+	account:    Account,
+	pages:      [dynamic]string, // the ids of those opened in the browser that the agent has not closed
+	listing:   int, // the page of that list that is asked for; 0: none is
 	replay:     Replay,
 	replayed:   bool, // its text is that of an earlier session
 }
@@ -114,6 +138,7 @@ Link :: struct {
 	a:       ^Agent,
 	talk:    ^Talk, // nil once the conversation is gone or gave up on it
 	process: ^process.Process,
+	until:   Maybe(time.Tick), // it closes its session until then
 }
 
 @(private)
@@ -130,6 +155,7 @@ Turn :: struct {
 	phase:        Phase,
 	prompt:       string,
 	message:      string, // the prompt as the inside of a JSON string
+	attached:     []Attachment, // until they are sent
 	root:         string, // of the repository
 	before:       string, // the tree
 	after:        string,
@@ -138,6 +164,7 @@ Turn :: struct {
 	uncovered:    []string,
 	changes:      []Change,
 	saved:        [dynamic]string, // files saved from tzt meanwhile
+	again:        bool, // the agent did not take the prompt: it is that of the next turn
 	company:      bool, // another agent was at work too
 	taken:        [dynamic]u64, // the parts that were taken back, see Part.key
 	undone:       bool,
@@ -148,7 +175,7 @@ Turn :: struct {
 add :: proc(e: ^editor.Editor) -> ^Agent {
 	a := new(Agent)
 	a.e = e
-	a.start_ms, a.cancel_ms = 60_000, 10_000
+	a.start_ms, a.cancel_ms, a.after_ms, a.opener = 60_000, 10_000, 60_000, "open"
 	append(&e.sources, editor.Source{load = _refuse_load})
 	for spec in ([?]struct {
 		name: string,
@@ -164,10 +191,19 @@ add :: proc(e: ^editor.Editor) -> ^Agent {
 		{"agent-resume", _cmd_resume, "", "go on with an earlier conversation, chosen in the list: agent-resume <name> <session>"},
 		{"agent-send", _cmd_send, "<C-g>s", "put the selection, line, list or diff in the prompt of the agent: agent-send [all or diagnostics]"},
 		{"agent-cancel", _cmd_cancel, "<C-g>c", "stop the answer of the agent"},
-		{"agent-question", _cmd_question, "<C-g>p", "show what the agent asks permission for"},
+		{"agent-question", _cmd_question, "<C-g>p", "show what the agent asks"},
 		{"agent-answer", _cmd_answer, "", "answer a question that is shown: agent-answer <question> <option>"},
 		{"agent-set", _cmd_set, "<C-g>m", "choose the model, the mode and what else the agent offers: agent-set [setting] [value]"},
+		{"agent-subagent", _cmd_subagent, "", "show what a subagent does, chosen in the conversation: agent-subagent <number>"},
+		{"agent-terminal", _cmd_terminal, "", "show what a command of the agent writes, chosen in the conversation: agent-terminal <number>"},
+		{"agent-title", _cmd_title, "", "name the conversation: agent-title <text>"},
+		{"agent-account", _cmd_account, "", "show who the agent is logged in as, to log in or out"},
 		{"agent-login", _cmd_login, "", "let the agent log in: agent-login [method]"},
+		{"agent-login-run", _cmd_login_run, "", "run the login that is shown, in this terminal"},
+		{"agent-logout", _cmd_logout, "", "let the agent log out"},
+		{"agent-server", _cmd_server, "", "give the agents an MCP server: agent-server <name> [NAME=value ...] <command or address> [arguments]"},
+		{"agent-directory", _cmd_directory, "", "give an agent another directory: agent-directory <agent> <path>"},
+		{"agent-instructions", _cmd_instructions, "", "give an agent instructions from a file: agent-instructions <agent> <path>"},
 		{"agent-review", _cmd_review, "<C-g>r", "show what a turn of the agent changed: agent-review [turn]"},
 		{"agent-undo", _cmd_undo, "<C-g>u", "take back all that a turn of the agent changed: agent-undo [turn]"},
 	}) {
@@ -186,12 +222,21 @@ remove :: proc(a: ^Agent) {
 		process.abandon(link.process)
 		free(link)
 	}
+	for term in a.terminals {
+		if term.process != nil do process.abandon(term.process)
+		_free_terminal(term)
+	}
+	delete(a.terminals)
 	for &recipe in a.recipes {
 		delete(recipe.name)
 		delete(recipe.command)
 		_forget_earlier(&recipe)
 		delete(recipe.earlier)
+		_delete_all(recipe.directories[:])
+		delete(recipe.instructions)
 	}
+	for server in a.servers do _free_server(server)
+	delete(a.servers)
 	delete(a.recipes)
 	delete(a.talks)
 	delete(a.links)
@@ -200,13 +245,18 @@ remove :: proc(a: ^Agent) {
 }
 
 // leave is for the end of the program, after editor.abandon: it waits until
-// every agent is gone, which it is by force after the grace of its process.
+// every agent and what it runs is gone, by force after the grace of a process.
 leave :: proc(a: ^Agent) {
 	SPARE_MS :: 1000
 	begin := time.tick_now()
 	limit := (process.GRACE_MS + SPARE_MS) * time.Millisecond
 	for link in a.links do process.stop(link.process)
-	for len(a.links) > 0 {
+	#reverse for term in a.terminals {
+		term.talk = nil // so that its end frees it
+		if term.process != nil do process.stop(term.process)
+		else do _forget_terminal(term)
+	}
+	for len(a.links) > 0 || len(a.terminals) > 0 {
 		left := limit - time.tick_since(begin)
 		if left <= 0 do return
 		poll := posix.pollfd{fd = a.e.jobs.wake[0], events = {.IN}}
@@ -299,7 +349,7 @@ _wake :: proc(t: ^Talk) {
 // is open.
 @(private)
 _talk_here :: proc(a: ^Agent) -> ^Talk {
-	for t in a.talks do if t.document == a.e.current.id do return t
+	if t := _shown_in(a, a.e.current); t != nil do return _root(t)
 	if state := _review_of(a.e.current); state != nil {
 		if t := _talk_of(a, state.talk); t != nil do return t
 	}
@@ -411,9 +461,11 @@ _new_talk :: proc(a: ^Agent, agent: string) -> ^Talk {
 @(private)
 _on_close :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
-	for t in a.talks do if t.document == d.id {
-		_drop_talk(t)
-		return
+	t := _shown_in(a, d)
+	switch {
+	case t == nil:
+	case t.child != nil: _leave_page(t)
+	case: _drop_talk(t)
 	}
 }
 
@@ -422,9 +474,13 @@ _on_close :: proc(_: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 @(private)
 _drop_talk :: proc(t: ^Talk) {
 	a := t.a
+	_drop_children(t, close = true)
 	_end_questions(t, "the conversation is closed")
 	if t.link != nil {
-		process.stop(t.link.process)
+		if .Close in t.able && t.state == .Ready {
+			_ask(t, .Close, "session/close", fmt.tprintf(`{{"sessionId":"%s"}}`, rpc.escape(t.session)))
+			t.link.until = time.tick_add(time.tick_now(), process.GRACE_MS * time.Millisecond)
+		} else do process.stop(t.link.process)
 		t.link.talk = nil
 	}
 	if t.taking != nil {
@@ -436,6 +492,19 @@ _drop_talk :: proc(t: ^Talk) {
 	}
 	_drop_files(t)
 	if t.filing != nil do t.filing.talk = nil // it frees itself
+	for other, i in a.talks do if other == t {
+		ordered_remove(&a.talks, i)
+		break
+	}
+	_free_talk(t)
+	_arm(a)
+	_block_reviews(a)
+	_show_agents(a)
+}
+
+// _free_talk is for a conversation that nothing runs for any more, or a child.
+@(private)
+_free_talk :: proc(t: ^Talk) {
 	_forget_session(t)
 	delete(t.settings)
 	for chosen in t.chosen do _free_chosen(chosen)
@@ -450,7 +519,17 @@ _drop_talk :: proc(t: ^Talk) {
 	delete(t.files)
 	delete(t.awaited)
 	delete(t.logins)
-	delete(t.plan)
+	_free_plans(t)
+	delete(t.plans)
+	_delete_all(t.roots)
+	delete(t.pages)
+	delete(t.before)
+	_free_letters(t)
+	delete(t.letters)
+	delete(t.children)
+	delete(t.message)
+	delete(t.usage)
+	_free_compaction(&t.shortened)
 	delete(t.log)
 	delete(t.cwd)
 	delete(t.path)
@@ -459,19 +538,13 @@ _drop_talk :: proc(t: ^Talk) {
 	delete(t.agent)
 	delete(t.title)
 	delete(t.replay.id)
-	for other, i in a.talks do if other == t {
-		ordered_remove(&a.talks, i)
-		break
-	}
 	free(t)
-	_arm(a)
-	_block_reviews(a)
-	_show_agents(a)
 }
 
 @(private)
 _free_turn :: proc(turn: ^Turn) {
 	for text in ([?]string{turn.prompt, turn.message, turn.root, turn.before, turn.after, turn.problem}) do delete(text)
+	_free_attachments(turn.attached)
 	_delete_all(turn.uncovered)
 	_free_changes(turn.changes)
 	for path in turn.saved do delete(path)
@@ -496,7 +569,7 @@ _turn :: proc(t: ^Talk) -> ^Turn {
 
 @(private)
 _working :: proc(a: ^Agent) -> bool {
-	for t in a.talks do if _turn(t) != nil do return true
+	for t in a.talks do if _turn(t) != nil || _running_children(t) > 0 || _running_terminals(t) > 0 do return true
 	return false
 }
 
@@ -505,14 +578,12 @@ _working :: proc(a: ^Agent) -> bool {
 @(private)
 _on_save :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
-	for t in a.talks do if t.document == d.id {
+	if t := _shown_in(a, d); t != nil {
 		if d.path != t.path {
 			// It was saved as a file, and is one from now on. Its area is gone.
-			t.area, t.document = nil, 0
-			editor.set_notice(d, "")
-			editor.set_traits(d, "", "")
-			markup.hide_whole(d)
-			d.bare, d.measure, d.growing, d.look = false, 0, false, {}
+			_leave_page(t)
+			_to_file(d)
+			if t.child != nil do return
 			_drop_talk(t)
 			editor.say(e, "Saved the conversation as %s; the agent has ended", d.path)
 			return
@@ -528,7 +599,19 @@ _on_save :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 		_end_deleted(a, d)
 		return
 	}
-	if strings.has_prefix(d.path, "/") do _on_write(e, a, {d.path})
+	if !strings.has_prefix(d.path, "/") do return
+	_let_go(a, d)
+	_on_write(e, a, {d.path})
+}
+
+// _let_go is for the page of a command or a question that was saved as a file:
+// nothing more is written into it.
+@(private)
+_let_go :: proc(a: ^Agent, d: ^editor.Document) {
+	mine := false
+	for term in a.terminals do if term.document == d.id do term.document, mine = 0, true
+	for q in a.questions do if q.document == d.id do q.document, mine = 0, true
+	if mine do _to_file(d)
 }
 
 // _on_write remembers what the person changes from tzt during a turn.
@@ -543,9 +626,9 @@ _on_write :: proc(_: ^editor.Editor, data: rawptr, paths: []string) {
 @(private)
 _on_change :: proc(e: ^editor.Editor, data: rawptr, d: ^editor.Document) {
 	a := (^Agent)(data)
-	for t in a.talks do if t.document == d.id {
+	if t := _shown_in(a, d); t != nil {
 		_show_page(t, d)
-		if _hears(t) && d.state != t.touched && e.current == d {
+		if _occupied(t) && d.state != t.touched && e.current == d {
 			editor.say(e, "%s is still %s: what is typed now is not sent", t.name, "answering" if _turn(t) != nil else "loading")
 		}
 		return
@@ -568,9 +651,13 @@ _on_settle :: proc(e: ^editor.Editor, data: rawptr) {
 @(private)
 _arm :: proc(a: ^Agent) {
 	next: Maybe(time.Tick)
-	for t in a.talks do if at, ok := t.deadline.?; ok {
-		if nearest, any := next.?; !any || time.tick_diff(at, nearest) > 0 do next = at
+	sooner :: proc(next: ^Maybe(time.Tick), when_: Maybe(time.Tick)) {
+		at, ok := when_.?
+		if !ok do return
+		if nearest, any := next.?; !any || time.tick_diff(at, nearest) > 0 do next^ = at
 	}
+	for t in a.talks do sooner(&next, t.deadline)
+	for link in a.links do sooner(&next, link.until)
 	at, ok := next.?
 	if !ok {
 		editor.cancel_timer(a.e, TIMER)
@@ -585,6 +672,10 @@ _arm :: proc(a: ^Agent) {
 				continue late
 			}
 			break
+		}
+		for link in a.links do if at, ok := link.until.?; ok && time.tick_diff(time.tick_now(), at) <= 0 {
+			link.until = nil
+			process.stop(link.process)
 		}
 		_arm(a)
 	}, a)

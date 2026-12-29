@@ -3,10 +3,10 @@ package lsp
 // How the protocol writes things down: positions, file names and JSON.
 
 import "core:encoding/json"
-import "core:fmt"
 import "core:strconv"
 import "core:strings"
 import "core:unicode/utf8"
+import "tzt:disk"
 import "tzt:layout"
 import "tzt:rope"
 import "tzt:rpc"
@@ -78,29 +78,13 @@ _position :: proc(text: ^rope.Node, offset: int, encoding: Encoding) -> (line, c
 	return
 }
 
-@(private)
-_path_to_uri :: proc(path: string, allocator := context.temp_allocator) -> string {
-	b := strings.builder_make(allocator)
-	strings.write_string(&b, FILE_SCHEME)
-	for c in transmute([]u8)path {
-		switch c {
-		case 'a' ..= 'z', 'A' ..= 'Z', '0' ..= '9', '-', '.', '_', '~', '/':
-			strings.write_byte(&b, c)
-		case:
-			fmt.sbprintf(&b, "%%%02X", c)
-		}
-	}
-	return strings.to_string(b)
-}
-
-@(private)
-FILE_SCHEME :: "file://"
+_path_to_uri :: disk.file_uri
 
 // _uri_to_path returns "" for what is not a file on this machine.
 @(private)
 _uri_to_path :: proc(uri: string, allocator := context.temp_allocator) -> string {
-	if len(uri) < len(FILE_SCHEME) || !strings.equal_fold(uri[:len(FILE_SCHEME)], FILE_SCHEME) do return ""
-	rest := uri[len(FILE_SCHEME):]
+	if len(uri) < len(disk.FILE_SCHEME) || !strings.equal_fold(uri[:len(disk.FILE_SCHEME)], disk.FILE_SCHEME) do return ""
+	rest := uri[len(disk.FILE_SCHEME):]
 	rest = strings.trim_prefix(rest, "localhost")
 	if !strings.has_prefix(rest, "/") do return ""
 	b := strings.builder_make(allocator)

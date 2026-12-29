@@ -188,6 +188,8 @@ _look_again :: proc(e: ^editor.Editor, v: ^Vim) {
 		}
 	}
 	_reset(v)
-	_set_mode(e, v, .Normal)
+	// Who dragged while typing does not expect that keys are commands now.
+	_set_mode(e, v, .Insert if !left && v.drag.selecting && v.drag.typing else .Normal)
+	v.drag, v.only_now = {}, false
 	if !v.repeating do _forget_keys(&v.recording)
 }

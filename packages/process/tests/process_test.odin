@@ -87,6 +87,40 @@ both_streams_and_the_exit_code :: proc(t: ^testing.T) {
 }
 
 @(test)
+an_environment_can_be_added_to :: proc(t: ^testing.T) {
+	q: jobs.Queue
+	testing.expect(t, jobs.init(&q))
+	defer jobs.destroy(&q)
+	log: Log
+	defer forget(&log)
+	process.start(&q, {"/bin/sh", "-c", `echo "$TZT_ADDED,$HOME,${PATH:+path}"; env | grep -c ^HOME=`}, "", handlers(&log), {"TZT_ADDED=a=b c", "HOME=/else"})
+	wait(&q)
+	testing.expect_value(t, strings.to_string(log.out), "a=b c,/else,path\n1\n")
+}
+
+// Else it could write over the screen of the terminal that this process has.
+@(test)
+a_program_has_a_session_of_its_own :: proc(t: ^testing.T) {
+	q: jobs.Queue
+	testing.expect(t, jobs.init(&q))
+	defer jobs.destroy(&q)
+	log: Log
+	defer forget(&log)
+	session: posix.pid_t
+	watched := handlers(&log)
+	watched.data = &session
+	watched.output, watched.ended = nil, nil
+	watched.started = proc(p: ^process.Process, data: rawptr) {
+		(^posix.pid_t)(data)^ = posix.getsid(p.pid) - p.pid + 1
+		process.stop(p)
+	}
+	process.start(&q, {"/bin/sleep", "100"}, "", watched)
+	wait(&q)
+	testing.expect_value(t, session, 1)
+	expect_no_children(t)
+}
+
+@(test)
 what_cannot_start_says_why :: proc(t: ^testing.T) {
 	q: jobs.Queue
 	testing.expect(t, jobs.init(&q))

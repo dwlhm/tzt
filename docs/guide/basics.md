@@ -76,9 +76,16 @@ Ketik `:`, tulis perintahnya, lalu tekan `Enter`:
 | `yy` | Copy 1 baris |
 | `p` / `P` | Paste setelah / sebelum kursor |
 | `"ayy` / `"ap` | Copy ke / paste dari **named register** (`"a`–`"z`; huruf besar `"A`–`"Z` untuk *append*) |
-| `"+y` / `"+p` | Copy ke / paste dari **clipboard sistem** (antar aplikasi) |
+| `"+p` / `"+P` | Paste dari **clipboard sistem** (yang dicopy di aplikasi lain) |
 | `u` / `Ctrl-r` | Undo / Redo — riwayat undo disimpan otomatis antar sesi di `~/.local/state/tzt/undo/` |
 | `.` | Ulangi perubahan terakhir |
+
+**Clipboard sistem:**
+- `y` selalu ikut mengisi clipboard sistem, jadi hasilnya bisa dipaste di aplikasi lain. Pengecualiannya named register (`"ayy`).
+- Yang dihapus (`d`, `x`, `c`) tidak mengisinya. Kalau memang mau, pakai `"+d`.
+- Drag mouse memblok teks, dan teksnya langsung tercopy saat tombol dilepas. Dari mode Insert, setelah itu kembali ke Insert.
+- `"+p` bertanya dulu ke terminal. Ghostty bisa meminta izin (`clipboard-read`). Selama menunggu, tombol yang kamu tekan ditahan; `Esc` membatalkan.
+- Di mode Insert, tombol paste terminal (`Cmd-V`) juga bisa dipakai.
 
 ---
 

@@ -43,8 +43,9 @@ File_Request :: struct {
 	e:         ^editor.Editor,
 	id:        string, // JSON
 	write:     bool,
-	path, cwd: string,
-	line:      int, // the first to read, from 1; 0: all
+	path:      string,
+	roots:     []string, // it has to be inside of one
+	line:     int, // the first to read, from 1; 0: all
 	limit:     int, // how many; -1: all
 	content:   string,
 	agreed:    string, // the real path that the person said yes to
@@ -72,7 +73,6 @@ _ask_file :: proc(t: ^Talk, id: string, params: json.Object, write: bool) {
 	content, has_content := params["content"].(json.String)
 	line, has_line := params["line"]
 	limit, has_limit := params["limit"]
-	turn := _turn(t)
 	switch {
 	case !strings.has_prefix(path, "/") || strings.index_byte(path, 0) >= 0:
 		_refuse(t, id, INVALID_PARAMS, "path must be absolute")
@@ -80,7 +80,7 @@ _ask_file :: proc(t: ^Talk, id: string, params: json.Object, write: bool) {
 	case write && !has_content:
 		_refuse(t, id, INVALID_PARAMS, "content is missing")
 		return
-	case turn == nil || turn.phase != .Running:
+	case !_at_work(t):
 		_refuse(t, id, CANCELLED, "no turn is running")
 		return
 	}
@@ -92,7 +92,7 @@ _ask_file :: proc(t: ^Talk, id: string, params: json.Object, write: bool) {
 	}
 	f := new(File_Request)
 	f.talk, f.e, f.write = t, t.a.e, write
-	f.id, f.path, f.cwd = strings.clone(id), strings.clone(path), strings.clone(t.cwd)
+	f.id, f.path, f.roots = strings.clone(id), strings.clone(path), _clone_all(_root(t).roots)
 	f.content = strings.clone(content)
 	f.limit = -1
 	if has_line && line != nil do f.line = max(rpc.integer(line), 1)
@@ -104,7 +104,8 @@ _ask_file :: proc(t: ^Talk, id: string, params: json.Object, write: bool) {
 @(private)
 _free_file :: proc(f: ^File_Request) {
 	_free_unsaved(f)
-	for text in ([?]string{f.id, f.path, f.cwd, f.content, f.agreed, f.result, f.problem, f.real, f.ask}) do delete(text)
+	for text in ([?]string{f.id, f.path, f.content, f.agreed, f.result, f.problem, f.real, f.ask}) do delete(text)
+	_delete_all(f.roots)
 	free(f)
 }
 
@@ -120,10 +121,11 @@ _free_unsaved :: proc(f: ^File_Request) {
 
 @(private)
 _next_file :: proc(t: ^Talk) {
-	if t.filing != nil || len(t.files) == 0 || t.link == nil do return
+	link := _root(t).link
+	if t.filing != nil || len(t.files) == 0 || link == nil do return
 	// An agent that does not take its answers gets no more of them until it
 	// has; the drained handler calls this again then.
-	if process.unsent(t.link.process) > UNSENT_MAX do return
+	if process.unsent(link.process) > UNSENT_MAX do return
 	f := t.files[0]
 	ordered_remove(&t.files, 0)
 	t.filing = f
@@ -149,7 +151,7 @@ _file_done :: proc(data: rawptr) {
 	defer _next_file(t)
 	turn := _turn(t)
 	shown := _clone_visible(f.real if f.real != "" else f.path, context.temp_allocator)
-	if f.cancelled || turn == nil || turn.phase != .Running {
+	if f.cancelled || !_at_work(t) {
 		// It was refused when the turn ended, or was too far to stop.
 		if f.write && f.code == 0 && f.ask == "" do _put_line(t, "* wrote %s:1", shown)
 		_free_file(f)
@@ -212,6 +214,21 @@ _drop_files :: proc(t: ^Talk) {
 }
 
 @(private)
+_withdraw_file :: proc(t: ^Talk, id: string) {
+	WHY :: "the agent took it back"
+	for f, i in t.files do if f.id == id {
+		_refuse(t, id, CANCELLED, WHY)
+		_free_file(f)
+		ordered_remove(&t.files, i)
+		return
+	}
+	if t.filing != nil && t.filing.id == id && !t.filing.cancelled {
+		_refuse(t, id, CANCELLED, WHY)
+		sync.atomic_store(&t.filing.cancelled, true)
+	}
+}
+
+@(private)
 _file_work :: proc(data: rawptr) {
 	f := (^File_Request)(data)
 	real, missing, problem := _resolve(f.path)
@@ -220,7 +237,9 @@ _file_work :: proc(data: rawptr) {
 		return
 	}
 	f.real = strings.clone(real)
-	within, inside := _within(f.cwd, real)
+	within: string
+	inside := false
+	for root in f.roots do if !inside do within, inside = _within(root, real)
 	if !inside {
 		_fail_file(f, INTERNAL_ERROR, "it is outside of the directory of the session")
 		return

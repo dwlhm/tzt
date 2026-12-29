@@ -232,7 +232,7 @@ _operate :: proc(e: ^editor.Editor, v: ^Vim, t: ^Text, start, end: int, kind: Ki
 	case '>', '<':
 		_shift(e, t, x.first, x.last, operator == '>')
 	case 'y':
-		_yank(e, v, text, x.start, x.end, x.linewise)
+		_yank(e, v, text, x.start, x.end, x.linewise, copied = true)
 		if !x.linewise {
 			editor.move(d, start)
 		} else if start < d.view.cursor {

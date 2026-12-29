@@ -26,7 +26,6 @@ foreign libc {
 	posix_spawnattr_init :: proc(a: ^Attributes) -> posix.Errno ---
 	posix_spawnattr_destroy :: proc(a: ^Attributes) -> posix.Errno ---
 	posix_spawnattr_setflags :: proc(a: ^Attributes, flags: c.short) -> posix.Errno ---
-	posix_spawnattr_setpgroup :: proc(a: ^Attributes, group: posix.pid_t) -> posix.Errno ---
 	posix_spawnattr_setsigdefault :: proc(a: ^Attributes, signals: ^posix.sigset_t) -> posix.Errno ---
 	posix_spawn_file_actions_init :: proc(a: ^Actions) -> posix.Errno ---
 	posix_spawn_file_actions_destroy :: proc(a: ^Actions) -> posix.Errno ---
@@ -35,9 +34,11 @@ foreign libc {
 }
 
 @(private)
-SPAWN_SETPGROUP :: 0x0002
-@(private)
 SPAWN_SETSIGDEF :: 0x0004
+// The child leads a session and a group of its own. In that session there is no
+// terminal, so it can neither write over the screen nor wait for keys.
+@(private)
+SPAWN_SETSID :: 0x0400
 // Every descriptor is closed in the child but those the actions name.
 @(private)
 SPAWN_CLOEXEC_DEFAULT :: 0x4000
@@ -151,8 +152,7 @@ _spawn :: proc(child: ^Child) -> string {
 	defer posix_spawnattr_destroy(&attributes)
 	posix_spawn_file_actions_init(&actions)
 	defer posix_spawn_file_actions_destroy(&actions)
-	posix_spawnattr_setflags(&attributes, SPAWN_SETPGROUP | SPAWN_SETSIGDEF | SPAWN_CLOEXEC_DEFAULT)
-	posix_spawnattr_setpgroup(&attributes, 0)
+	posix_spawnattr_setflags(&attributes, SPAWN_SETSID | SPAWN_SETSIGDEF | SPAWN_CLOEXEC_DEFAULT)
 	// An ignored signal stays ignored in a new program unless it is reset.
 	signals: posix.sigset_t
 	posix.sigemptyset(&signals)
@@ -165,13 +165,31 @@ _spawn :: proc(child: ^Child) -> string {
 
 	arguments := make([]cstring, len(p.argv) + 1, context.temp_allocator)
 	for argument, i in p.argv do arguments[i] = disk.c_path(argument)
-	problem := posix.posix_spawnp(&child.pid, arguments[0], &actions, &attributes, raw_data(arguments), posix.environ)
+	problem := posix.posix_spawnp(&child.pid, arguments[0], &actions, &attributes, raw_data(arguments), _environment(p.added))
 	if problem != .NONE do return fmt.aprintf("%s: %s", name, posix.strerror(problem))
 	sync.lock(&p.mutex)
 	p.pid = child.pid
 	if p.stopping do posix.kill(-p.pid, .SIGTERM) // stop came before there was a pid
 	sync.unlock(&p.mutex)
 	return ""
+}
+
+// _environment returns that of this process with added, which wins.
+@(private)
+_environment :: proc(added: []string) -> [^]cstring {
+	if len(added) == 0 do return posix.environ
+	all := make([dynamic]cstring, context.temp_allocator)
+	outer: for i := 0; posix.environ[i] != nil; i += 1 {
+		name, _, _ := strings.partition(string(posix.environ[i]), "=")
+		for variable in added {
+			other, _, _ := strings.partition(variable, "=")
+			if other == name do continue outer
+		}
+		append(&all, posix.environ[i])
+	}
+	for variable in added do append(&all, strings.clone_to_cstring(variable, context.temp_allocator))
+	append(&all, nil)
+	return raw_data(all)
 }
 
 @(private)

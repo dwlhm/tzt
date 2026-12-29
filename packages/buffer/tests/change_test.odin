@@ -18,6 +18,13 @@ extend :: proc(b: ^buffer.Buffer, text: string) {
 	buffer.extend(b, node)
 }
 
+@(private = "file")
+extend_at :: proc(b: ^buffer.Buffer, at: int, text: string) {
+	node := rope.from_bytes(b.pool, transmute([]u8)text)
+	defer rope.release(b.pool, node)
+	buffer.extend_at(b, at, node)
+}
+
 // expect_change checks what take_change says against the two texts.
 @(private = "file")
 expect_change :: proc(t: ^testing.T, before: string, b: ^buffer.Buffer) -> bool {
@@ -83,7 +90,9 @@ changes_add_up_over_any_history :: proc(t: ^testing.T) {
 			before := content(b.text)
 			for _ in 0 ..< 1 + rand.int_max(4) {
 				size := rope.length(b.text)
-				switch rand.int_max(8) {
+				switch rand.int_max(9) {
+				case 8:
+					extend_at(&b, rand.int_max(size + 1), rand.choice(PIECES))
 				case 0:
 					buffer.undo(&b)
 				case 1:
@@ -149,4 +158,45 @@ extending_is_not_a_step_of_the_history :: proc(t: ^testing.T) {
 	buffer.redo(&b)
 	buffer.redo(&b)
 	testing.expect_value(t, content(b.text), "xxxone\ntwo\nthree\nfour\nfive\nsix\n")
+}
+
+@(test)
+what_is_added_in_the_middle_is_no_step_either :: proc(t: ^testing.T) {
+	pool: rope.Pool
+	rope.pool_init(&pool)
+	defer rope.pool_destroy(&pool)
+	b: buffer.Buffer
+	buffer.init(&b, &pool, rope.from_bytes(&pool, transmute([]u8)string("above\n")))
+	defer buffer.destroy(&b)
+	put :: proc(b: ^buffer.Buffer, start, end: int, text: string) {
+		node := rope.from_bytes(b.pool, transmute([]u8)text)
+		defer rope.release(b.pool, node)
+		assert(buffer.apply(b, b.version, {{start, end, node}}) == .None)
+	}
+	put(&b, 0, 0, "x") // a step from before the place
+	extend(&b, "typed")
+	put(&b, 12, 12, " one")
+	put(&b, 16, 16, " two")
+	buffer.undo(&b)
+	state := b.state
+	extend_at(&b, 7, "added\n")
+	testing.expect_value(t, content(b.text), "xabove\nadded\ntyped one")
+	testing.expect_value(t, b.state, state)
+	at, _ := buffer.redo(&b)
+	testing.expect_value(t, at, 22)
+	testing.expect_value(t, content(b.text), "xabove\nadded\ntyped one two")
+	buffer.undo(&b)
+	buffer.undo(&b)
+	testing.expect_value(t, content(b.text), "xabove\nadded\ntyped")
+	_, more := buffer.undo(&b)
+	testing.expect(t, !more, "a step that has no such place is left")
+
+	// In the middle of a group, of which the start is forgotten.
+	buffer.group_begin(&b)
+	put(&b, 0, 1, "")
+	extend_at(&b, 6, "again\n")
+	put(&b, 0, 0, "y")
+	buffer.group_end(&b)
+	buffer.undo(&b)
+	testing.expect_value(t, content(b.text), "above\nagain\nadded\ntyped")
 }

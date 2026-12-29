@@ -99,7 +99,7 @@ _leave_list :: proc(a: ^Agent) -> ^editor.Document {
 _list_talks :: proc(a: ^Agent) -> ^Menu {
 	theme := a.e.theme
 	menu := new(Menu)
-	_add_line(menu, "Enter opens a line. dd and :w end a conversation, Esc leaves.", theme.faint)
+	_add_line(menu, "Enter opens a line. dd and :w end a conversation, or delete an earlier one. Esc leaves.", theme.faint)
 	if len(a.talks) > 0 {
 		_add_line(menu, "")
 		_add_line(menu, "Active", theme.heading)
@@ -110,7 +110,7 @@ _list_talks :: proc(a: ^Agent) -> ^Menu {
 			style: editor.Style
 			switch {
 			case _asks(t): style = theme.warn
-			case _turn(t) != nil: style = theme.good
+			case _turn(t) != nil || _running_children(t) > 0: style = theme.good
 			case t.link == nil: style = theme.faint
 			}
 			text := fmt.tprintf("  %s %-*s  %-*s  %s", "●" if t.link != nil else "○", names, t.name, states, state, _title_of(t))
@@ -118,6 +118,12 @@ _list_talks :: proc(a: ^Agent) -> ^Menu {
 			address := t.name if strings.contains(t.name, NUMBER) else fmt.tprintf("%s%s1", t.name, NUMBER)
 			line := _add_line(menu, strings.trim_right_space(text), style, "agent", address)
 			line.talk, line.busy = t.document, _busy(t)
+			for child in t.children do if _runs(child) || _asks(child) {
+				c := child.child
+				style = theme.warn if _asks(child) else theme.good
+				state = "asks permission" if _asks(child) else _child_state(child)
+				_add_line(menu, fmt.tprintf("    ↳ %s%d: %s  %s", SUBAGENT, c.number, c.title, state), style, "agent-subagent", fmt.tprintf("%d", c.number))
+			}
 		}
 	}
 	if len(a.recipes) > 0 {
@@ -129,9 +135,10 @@ _list_talks :: proc(a: ^Agent) -> ^Menu {
 	return menu
 }
 
+// _asks tells whether t or a child of it waits for an answer.
 @(private)
 _asks :: proc(t: ^Talk) -> bool {
-	for q in t.a.questions do if q.talk == t do return true
+	for q in t.a.questions do if q.talk == t || _root(q.talk) == t do return true
 	return false
 }
 
@@ -144,15 +151,30 @@ _state_of :: proc(t: ^Talk) -> string {
 	case t.link == nil: return "not running"
 	case t.state != .Ready: return "starting" if t.state != .Connected else "no session"
 	}
-	return "ready"
+	left := _left_running(t)
+	return left if left != "" else "ready"
 }
 
 // _busy tells what would be lost if the conversation ended now, or "".
 @(private)
 _busy :: proc(t: ^Talk) -> string {
 	if _turn(t) != nil do return "it is answering"
+	if _running_children(t) > 0 do return "its subagents are at work"
+	if _running_terminals(t) > 0 do return "a command of it is running"
 	if d := _document(t); d != nil && editor.modified(d) do return "its prompt was not sent"
 	return ""
+}
+
+@(private)
+_cmd_title :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool) {
+	t := _talk_here((^Agent)(data))
+	title := strings.trim_space(arguments)
+	switch {
+	case title == "": editor.fail(e, "Usage: agent-title <text>")
+	case t == nil || t.state != .Ready: editor.fail(e, "No agent is ready here")
+	case .Title not_in t.able: editor.fail(e, "%s names its conversations itself", t.name)
+	case: _ask(t, .Title, "session/set_title", fmt.tprintf(`{{"sessionId":"%s","title":"%s"}}`, rpc.escape(t.session), rpc.escape(title)))
+	}
 }
 
 // _title_of is what the agent calls the conversation, or how it began.
@@ -189,7 +211,11 @@ _save_list :: proc(s: ^editor.Save) -> editor.Save_Status {
 		return .Failed
 	}
 	plan := strings.builder_make(context.temp_allocator)
-	for line in menu.lines do if line.talk != 0 && line.busy != "" && !_has_line(lines, line.text) {
+	for line in menu.lines do if (line.busy != "" || line.fixed != "") && !_has_line(lines, line.text) {
+		if line.fixed != "" {
+			s.message = fmt.aprintf("%s: %s", strings.trim_space(line.text), line.fixed)
+			return .Failed
+		}
 		fmt.sbprintf(&plan, "%s\n  %s\n", strings.trim_space(line.text), line.busy)
 	}
 	if strings.builder_len(plan) == 0 || s.force do return .Saved
@@ -222,6 +248,11 @@ _end_deleted :: proc(a: ^Agent, d: ^editor.Document) {
 	ended := 0
 	kept := ""
 	gone := make([dynamic]u64, context.temp_allocator)
+	deleted := 0
+	for line in menu.lines do if line.earlier && !_has_line(lines, line.text) {
+		if !_delete_earlier(a, line.arguments) do kept = "Not deleted: the agent is not running any more"
+		else do deleted += 1
+	}
 	for line in menu.lines do if line.talk != 0 && !_has_line(lines, line.text) {
 		t := _talk_of(a, line.talk)
 		if t == nil do continue
@@ -234,6 +265,7 @@ _end_deleted :: proc(a: ^Agent, d: ^editor.Document) {
 	for id in gone do if editor.close_document(a.e, editor.document_of_id(a.e, id)) do ended += 1
 	_renew_menu(a.e, d, _list_talks(a))
 	if kept != "" do editor.fail(a.e, "%s", kept)
+	else if ended == 0 && deleted > 0 do editor.say(a.e, "Asked to delete %d %s", deleted, "conversation" if deleted == 1 else "conversations")
 	else do editor.say(a.e, "Ended %d %s", ended, "conversation" if ended == 1 else "conversations")
 }
 
@@ -255,7 +287,7 @@ _show_agents :: proc(a: ^Agent) {
 		alive += 1
 		one = t
 		if _asks(t) do asking += 1
-		else if _turn(t) != nil do answering += 1
+		else if _turn(t) != nil || _running_children(t) > 0 do answering += 1
 	}
 	activity := editor.Activity{sign = "🤖 ", urgent = asking > 0}
 	switch alive {

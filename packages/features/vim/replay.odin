@@ -158,7 +158,10 @@ _play_macro :: proc(e: ^editor.Editor, v: ^Vim, reg: u8, count: int) {
 	for _ in 0 ..< min(count, 10_000) {
 		for k in snap {
 			v.pair, v.done = k.pair, k.done
-			editor.press(e, k.key)
+			// Its Escape is not the person's wish to give up a wait, and its
+			// keys go before those typed since.
+			if e.hold.active do editor.hold_mapped(e, k.key)
+			else do editor.press(e, k.key)
 			if v.macro_aborted || e.quit do return
 		}
 	}

@@ -51,11 +51,18 @@ draw :: proc(e: ^Editor) -> []u8 {
 	return screen.present(s)
 }
 
-// scroll moves the view and the cursor by rows.
+// scroll moves the view and the cursor by rows. The view goes down only until
+// the last row is at its bottom, the cursor to the end.
 scroll :: proc(e: ^Editor, rows: int) {
 	d := e.current
 	f := flow(e, d)
-	d.view.top = layout.rows_from(f, layout.row_start(f, d.view.top), rows)
+	top := layout.row_start(f, d.view.top)
+	d.view.top = layout.rows_from(f, top, rows)
+	if rows > 0 {
+		last := layout.cursor_row(f, rope.length(d.text))
+		// A view that was already further down stays.
+		d.view.top = max(top, min(d.view.top, layout.rows_from(f, last, 1 - text_rows(e))))
+	}
 	row := layout.cursor_row(f, d.view.cursor)
 	column := layout.row_column(f, row, d.view.cursor)
 	target := layout.rows_from(f, row, rows)

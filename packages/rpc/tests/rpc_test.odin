@@ -101,6 +101,25 @@ an_id_is_answered_as_it_was :: proc(t: ^testing.T) {
 }
 
 @(test)
+names_keep_their_order :: proc(t: ^testing.T) {
+	Case :: struct {
+		text, names: string,
+	}
+	for c in ([?]Case {
+		{`{"b":{"z":1,"p":{"x":0}},"a":{"q":{},"p":{"z":{"k":1},"a\"\u00e9":[{"no":1}],"m":"no"},"last":{"p":{"no":1}}}}`, `z a"é m`},
+		{`{"a":[{"p":{"no":1}}],"p":{"no":1}}`, ""},
+		{`{"a":{"p":["no"]}}`, ""},
+		{`{"a":"p","p":1}`, ""},
+		{`{"a":{"p":{}}}`, ""},
+		{`["a","p"]`, ""},
+		{`"a"`, ""},
+	}) {
+		names := rpc.names_in_order(transmute([]u8)c.text, "a", "p", allocator = context.temp_allocator)
+		testing.expect_value(t, strings.join(names, " ", context.temp_allocator), c.names)
+	}
+}
+
+@(test)
 the_end_of_the_log_is_kept :: proc(t: ^testing.T) {
 	testing.expect_value(t, listen(t, .Line, `import os, sys
 print('{"id":1}', flush=True); os.close(1)

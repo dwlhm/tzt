@@ -4,7 +4,8 @@ package agent
 // person to a question that they have on their screen: Enter on the line of an
 // option, or :agent-answer with its number. A question never opens by itself
 // and never takes the focus, so no key that was meant for something else can
-// answer it. Whatever else ends it is a no.
+// answer it. Whatever else ends it is a no. What an agent wants to know waits
+// here too, see form.odin.
 
 import "core:encoding/json"
 import "core:fmt"
@@ -26,6 +27,8 @@ Question :: struct {
 	talk:     ^Talk,
 	id:       string, // JSON, of the request; "" when tzt itself asks
 	file:     ^File_Request, // a write that tzt asks about; owned
+	terminal: ^Terminal, // a command that tzt asks about; owned
+	form:     ^Form, // owned; nil: it asks for permission
 	title:    string,
 	text:     string, // all that is asked, in lines
 	options:  []Option,
@@ -50,9 +53,7 @@ _forget_sheet :: proc(state: rawptr) {
 
 // The options of a question that tzt asks.
 @(private)
-WRITE :: "write"
-@(private)
-REFUSE :: "refuse"
+WRITE, RUN, REFUSE :: "write", "run", "refuse"
 
 @(private)
 CANCELLED_OUTCOME :: `{"outcome":{"outcome":"cancelled"}}`
@@ -64,8 +65,7 @@ _ask_permission :: proc(t: ^Talk, id: string, params: json.Object, details: ^Det
 		_refuse(t, id, INVALID_PARAMS, "a question needs options")
 		return
 	}
-	turn := _turn(t)
-	if turn == nil || turn.phase != .Running {
+	if !_at_work(t) {
 		_reply(t, id, CANCELLED_OUTCOME)
 		return
 	}
@@ -74,7 +74,8 @@ _ask_permission :: proc(t: ^Talk, id: string, params: json.Object, details: ^Det
 	b := strings.builder_make(context.temp_allocator)
 	if details != nil {
 		tool := _learn(t, details)
-		q.title = fmt.aprintf("%s%s%s", tool.kind, ": " if tool.kind != "" else "", tool.title)
+		q.title = fmt.aprintf("%s%s%s", tool.kind, ": " if tool.kind != "" else "", tool.title if tool.title != "" else tool.name)
+		_write_quoted(&b, "Tool:", tool.name)
 		_write_quoted(&b, "", tool.places)
 		_write_quoted(&b, "With:", tool.input)
 		_write_quoted(&b, "It shows:", tool.content)
@@ -138,6 +139,10 @@ _cmd_question :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		editor.fail(e, "Nothing is asked" if len(a.questions) == 0 else "No other question is open")
 		return
 	}
+	if q.form != nil {
+		_show_form(q)
+		return
+	}
 	sheet := new(Sheet)
 	sheet.number, sheet.cwd = q.number, strings.clone(q.talk.cwd)
 	sheet.lines = make([]string, len(q.options))
@@ -148,11 +153,16 @@ _cmd_question :: proc(e: ^editor.Editor, data: rawptr, _: string, _: bool) {
 		sheet.lines[i] = strings.clone(option.line)
 		fmt.sbprintf(&b, "  %s\n", option.line)
 	}
-	d := editor.new_scratch(e, fmt.tprintf("%s%s/question/%d", SCHEME, q.talk.name, q.number), {
+	d := editor.new_scratch(e, _question_path(q), {
 		follow = _follow_sheet, forget = _forget_sheet, dismissable = true,
 		parent = proc(state: rawptr, _: string) -> string {return (^Sheet)(state).cwd},
 	}, sheet, b.buf[:])
 	if d != nil do q.document = d.id
+}
+
+@(private)
+_question_path :: proc(q: ^Question) -> string {
+	return fmt.tprintf("%s/question/%d", _root(q.talk).path, q.number)
 }
 
 @(private)
@@ -181,7 +191,7 @@ _cmd_answer :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 		number, _ = strconv.parse_int(fields[0], 10)
 		choice, _ = strconv.parse_int(fields[1], 10)
 	}
-	if number <= 0 || choice <= 0 {
+	if number <= 0 {
 		editor.fail(e, "Usage: agent-answer <question> <option>")
 		return
 	}
@@ -190,8 +200,12 @@ _cmd_answer :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 			editor.fail(e, "Look at question %d first: Ctrl-g p", number)
 			return
 		}
-		if choice > len(q.options) {
-			editor.fail(e, "Question %d has no option %d", number, choice)
+		if q.form != nil {
+			_answer_form(a, i, fields[1])
+			return
+		}
+		if choice <= 0 || choice > len(q.options) {
+			editor.fail(e, "Question %d has no option %s", number, fields[1])
 			return
 		}
 		ordered_remove(&a.questions, i)
@@ -201,6 +215,9 @@ _cmd_answer :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 		if q.file != nil {
 			_file_answered(t, q.file, option.id == WRITE)
 			q.file = nil
+		} else if q.terminal != nil {
+			_terminal_answered(t, q.terminal, option.id == RUN)
+			q.terminal = nil
 		} else {
 			_reply(t, q.id, fmt.tprintf(`{{"outcome":{{"outcome":"selected","optionId":"%s"}}}}`, rpc.escape(option.id)))
 		}
@@ -216,6 +233,8 @@ _cmd_answer :: proc(e: ^editor.Editor, data: rawptr, arguments: string, _: bool)
 @(private)
 _free_question :: proc(q: ^Question) {
 	if q.file != nil do _free_file(q.file)
+	if q.terminal != nil do _free_terminal(q.terminal)
+	if q.form != nil do _free_form(q.form)
 	delete(q.id)
 	delete(q.title)
 	delete(q.text)
@@ -240,11 +259,17 @@ _end_questions :: proc(t: ^Talk, why: string) {
 _end_question :: proc(a: ^Agent, index: int, why: string) {
 	q := a.questions[index]
 	ordered_remove(&a.questions, index)
-	_put_line(q.talk, "? question %d: not allowed, %s", q.number, why)
-	if q.file != nil do _refuse(q.talk, q.file.id, CANCELLED, "not allowed")
-	else do _reply(q.talk, q.id, CANCELLED_OUTCOME)
+	_put_line(q.talk, "? question %d: %s, %s", q.number, "not allowed" if q.form == nil else "not answered", why)
+	switch {
+	case q.form != nil:
+		_reply(q.talk, q.id, CANCELLED_FORM)
+		_go_on_after(q)
+	case q.file != nil: _refuse(q.talk, q.file.id, CANCELLED, "not allowed")
+	case q.terminal != nil: _refuse(q.talk, q.terminal.asked, CANCELLED, "not allowed")
+	case: _reply(q.talk, q.id, CANCELLED_OUTCOME)
+	}
 	if d := editor.document_of_id(a.e, q.document); d != nil {
-		editor.append_text(a.e, d, fmt.tprintf("\nThis question is over: %s. Nothing was allowed.\n", why))
+		editor.append_text(a.e, d, fmt.tprintf("\nThis question is over: %s. Nothing was %s.\n", why, "allowed" if q.form == nil else "sent"))
 	}
 	_free_question(q)
 }
@@ -252,11 +277,15 @@ _end_question :: proc(a: ^Agent, index: int, why: string) {
 // _withdraw is for a request that the agent takes back.
 @(private)
 _withdraw :: proc(t: ^Talk, id: string) {
-	for q, i in t.a.questions do if q.talk == t && (q.id == id || q.file != nil && q.file.id == id) {
+	for q, i in t.a.questions do if _root(q.talk) == t && (q.id == id || q.file != nil && q.file.id == id || q.terminal != nil && q.terminal.asked == id) {
+		asker := q.talk
 		_end_question(t.a, i, "the agent took it back")
-		_tell(t)
+		_tell(asker)
 		return
 	}
+	_withdraw_wait(t, id)
+	_withdraw_file(t, id)
+	for child in t.children do _withdraw_file(child, id)
 }
 
 // _remind keeps an open question in the message line while nothing else is

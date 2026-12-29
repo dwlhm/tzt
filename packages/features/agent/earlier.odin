@@ -32,19 +32,22 @@ Replay :: struct {
 
 @(private)
 _forget_earlier :: proc(recipe: ^Recipe) {
-	for session in recipe.earlier {
-		delete(session.id)
-		delete(session.title)
-		delete(session.updated)
-	}
+	for session in recipe.earlier do _free_earlier(session)
 	clear(&recipe.earlier)
+}
+
+@(private)
+_free_earlier :: proc(session: Earlier) {
+	delete(session.id)
+	delete(session.title)
+	delete(session.updated)
 }
 
 // _ask_earlier asks for the sessions in the directory of t, from cursor on.
 @(private)
 _ask_earlier :: proc(t: ^Talk, cursor := "") {
 	PAGES_MAX :: 20 // however little is on each
-	if !t.can_list || t.listing > 0 && cursor == "" || t.state != .Ready do return
+	if .List not_in t.able || t.listing > 0 && cursor == "" || t.state != .Ready do return
 	if t.listing == PAGES_MAX {
 		t.listing = 0
 		return
@@ -105,7 +108,7 @@ _list_earlier :: proc(a: ^Agent, menu: ^Menu) {
 	for recipe in a.recipes {
 		if !recipe.listed {
 			t := _last_used(a, recipe.name)
-			if t != nil && t.state == .Ready && !t.can_list do continue
+			if t != nil && t.state == .Ready && .List not_in t.able do continue
 			title(menu, theme, &titled)
 			if t != nil && (t.listing > 0 || t.state == .Starting || t.state == .Opening) do _add_line(menu, fmt.tprintf("  … asking %s", recipe.name), theme.faint)
 			else do _add_line(menu, fmt.tprintf("  … show those with %s", recipe.name), {}, "agent-earlier", recipe.name)
@@ -116,9 +119,48 @@ _list_earlier :: proc(a: ^Agent, menu: ^Menu) {
 			title(menu, theme, &titled)
 			name := _cut_title(session.title) if session.title != "" else "(no title)"
 			text := fmt.tprintf("  ↺ %s  %-*s  %s", recipe.name, AGE_COLUMNS, _age(session.updated), name)
-			_add_line(menu, text, {}, "agent-resume", fmt.tprintf("%s %s", recipe.name, session.id))
+			line := _add_line(menu, text, {}, "agent-resume", fmt.tprintf("%s %s", recipe.name, session.id))
+			if _deleter(a, recipe.name) != nil do line.earlier, line.busy = true, "the agent deletes it for good"
+			else do line.fixed = "its agent is not running, or cannot delete it"
 		}
 	}
+}
+
+// _deleter returns a conversation whose agent can delete the sessions of agent
+// now, or nil.
+@(private)
+_deleter :: proc(a: ^Agent, agent: string) -> ^Talk {
+	for t in a.talks do if t.agent == agent && t.state == .Ready && .Delete in t.able do return t
+	return nil
+}
+
+// _delete_earlier takes the arguments of _cmd_resume.
+@(private)
+_delete_earlier :: proc(a: ^Agent, arguments: string) -> bool {
+	agent, _, id := strings.partition(arguments, " ")
+	t := _deleter(a, agent)
+	if t == nil do return false
+	t.asked_for[t.next_id + 1] = {id = strings.clone(id)}
+	_ask(t, .Delete, "session/delete", fmt.tprintf(`{{"sessionId":"%s"}}`, rpc.escape(id)))
+	return true
+}
+
+@(private)
+_was_deleted :: proc(t: ^Talk, number: int, why: string, failed: bool) {
+	_, asked_for := delete_key(&t.asked_for, number)
+	defer _free_chosen(asked_for)
+	if failed {
+		editor.fail(t.a.e, "%s did not delete it: %s", t.name, rpc.one_line(why))
+		return
+	}
+	recipe := _recipe_of(t.a, t.agent)
+	for session, i in recipe.earlier do if session.id == asked_for.id {
+		_free_earlier(session)
+		ordered_remove(&recipe.earlier, i)
+		break
+	}
+	_show_agents(t.a)
+	editor.say(t.a.e, "%s has deleted it", t.name)
 }
 
 @(private)

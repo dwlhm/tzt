@@ -28,6 +28,8 @@ Editor :: struct {
 	options:      Options,
 	quit:         bool,
 	clipboard:    [dynamic]u8, // text for the system clipboard, taken by the host
+	clipboard_read: Clipboard_Read,
+	outside:      Outside, // see run_outside
 
 	// What features plug in.
 	sources:   [dynamic]Source,
@@ -193,6 +195,7 @@ destroy :: proc(e: ^Editor) {
 	delete(e.hooks)
 	delete(e.keymap.bindings)
 	delete(e.clipboard)
+	_free_outside(e)
 	delete(e.activity.text)
 	_destroy_graphics(&e.graphics)
 	if e.prompt.active do _close_prompt(e)
@@ -499,8 +502,24 @@ append_text :: proc(e: ^Editor, d: ^Document, text: string, follow := false) {
 	for &layer in d.notes do if layer.version == before do layer.version = d.version
 }
 
+// insert_text is append_text for a place further up: at starts a line. Cursors
+// and what is on the screen stay with the text they are at.
+insert_text :: proc(e: ^Editor, d: ^Document, at: int, text: string) {
+	if len(text) == 0 do return
+	node := rope.from_bytes(&e.pool, transmute([]u8)text)
+	defer rope.release(&e.pool, node)
+	buffer.extend_at(&d.buffer, at, node)
+	for view in _views(e, d) {
+		if view.cursor >= at do view.cursor += len(text)
+		if view.top > at do view.top += len(text)
+		view.column_known = false
+	}
+}
+
 @(private)
 _route :: proc(e: ^Editor, key: keys.Key) {
+	// The end of a click is no answer to what the click or a key brought up.
+	if (e.consent.active || e.prompt.active) && (key.name == .Mouse_Drag || key.name == .Mouse_Release) do return
 	e.message.text = ""
 	e.message.error = false
 	switch {
@@ -515,8 +534,9 @@ _route :: proc(e: ^Editor, key: keys.Key) {
 
 // new_scratch opens or refreshes a virtual document with path, sets its text
 // to bytes, marks it unmodified, and shows it. Returns nil if an existing
-// scratch document with path is currently being saved.
-new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, bytes: []u8) -> ^Document {
+// scratch document with path is currently being saved. Without shown a new one
+// waits among the others until somebody shows it.
+new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, bytes: []u8, shown := true) -> ^Document {
 	if path != "" {
 		for d in e.documents do if d.path == path {
 			if d.saving {
@@ -543,7 +563,7 @@ new_scratch :: proc(e: ^Editor, path: string, source: Source, state: rawptr, byt
 	}
 	text := rope.from_bytes(&e.pool, bytes)
 	d := _new_document(e, path, source, state, text)
-	show(e, d)
+	if shown do show(e, d)
 	_note_list(e)
 	_fire_open(e, d)
 	return d

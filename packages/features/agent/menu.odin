@@ -22,7 +22,9 @@ Menu_Line :: struct {
 	command:   string, // "": Enter does nothing here; not owned
 	arguments: string,
 	talk:      u64, // the document of the conversation that ends without this line, or 0
+	earlier:   bool, // the agent deletes the session in arguments without this line
 	busy:      string, // why that should not happen unasked, or ""; not owned
+	fixed:     string, // why the line cannot be deleted, or ""; not owned
 }
 
 // _add_line copies text and arguments. The line is valid until the next one.

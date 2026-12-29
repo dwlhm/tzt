@@ -112,13 +112,17 @@ hidden_lines_are_stepped_over :: proc(t: ^testing.T) {
 		}
 		testing.expect_value(t, len(editor.hidden_ranges(d)), 2)
 
-		// Clicks and scrolling follow the rows on screen.
+		// Clicks and scrolling follow the rows on screen, here three.
+		editor.set_size(&k.e, 5, 80)
 		editor.click_at(&k.e, 2, 5)
 		testing.expect_value(t, cursor_line(&k), 6)
 		editor.scroll(&k.e, 3)
 		testing.expect_value(t, cursor_line(&k), 10)
-		expect_rows(t, &k, "7 l7", "9 l9", "10 l10", "")
+		expect_rows(t, &k, "7 l7", "9 l9", "10 l10")
+		editor.scroll(&k.e, 3)
+		expect_rows(t, &k, "7 l7", "9 l9", "10 l10")
 		testing.expect_value(t, testkit.text(&k), before)
+		editor.set_size(&k.e, 24, 80)
 
 		// Relative numbers count what j and k count.
 		k.e.options.relative_number = true

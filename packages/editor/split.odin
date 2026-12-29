@@ -85,18 +85,31 @@ click_at :: proc(e: ^Editor, row, col: int) -> bool {
 	leaf := _leaf_at(e.root_pane, row, col)
 	if leaf == nil do return false
 	_activate_pane(e, leaf)
-	d, rect := e.current, leaf.pane.rect
+	_move_to_cell(e, leaf.pane.rect, row, col)
+	return true
+}
+
+// drag_to moves the cursor to the screen cell (row, col) but stays in the
+// active pane. Above or below it, that is the next row out of view.
+drag_to :: proc(e: ^Editor, row, col: int) {
+	if e.active_pane == nil do return
+	r := e.active_pane.pane.rect
+	_move_to_cell(e, r, clamp(row, r.row - 1, r.row + r.rows), clamp(col, r.col, r.col + max(r.cols - 1, 0)))
+}
+
+@(private)
+_move_to_cell :: proc(e: ^Editor, rect: Rect, row, col: int) {
+	d := e.current
 	f := flow(e, d)
 	top := layout.row_start(f, min(d.view.top, rope.length(d.text)))
 	start := layout.rows_from(f, top, row - rect.row)
 	column := max(col - rect.col - _gutter_width_for(e, d, rect.cols), 0)
 	if f.no_wrap {
 		move(d, layout.at_column(f, rope.line_of(d.text, start), column + d.view.left_col))
-		return true
+		return
 	}
 
 	move(d, layout.at_row_column(f, start, column))
-	return true
 }
 
 @(private)
