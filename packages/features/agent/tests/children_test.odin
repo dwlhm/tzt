@@ -1,6 +1,7 @@
 package agent_tests
 
 import "core:fmt"
+import "core:os"
 import "core:strings"
 import "core:testing"
 import "tzt:editor"
@@ -170,6 +171,39 @@ def turn(what):
 	till_true(&s, proc(s: ^Stage, _: string) -> bool {return strings.count(logged(s), "no turn is running") == 2}, "another no")
 	testing.expect_value(t, testkit.content(s.dir, "late"), "<none>")
 	testing.expect_value(t, testkit.content(s.dir, "stopped"), "<none>")
+}
+
+// The time between turns can run out while a file is at work. An agent without an
+// answer would wait for ever.
+@(test)
+a_file_that_was_let_in_is_answered :: proc(t: ^testing.T) {
+	s: Stage
+	begin(t, &s, "agent-late", `
+def turn(what):
+    update("subagent_update", sessionId="c1", title="Look", state={"state": "running"})
+    send({"id": m["id"], "result": {"stopReason": "end_turn"}}); m["id"] = 999
+    until("on")
+    update("subagent_update", sessionId="c1", title="Look", state={"state": "idle"})
+    {"write": lambda: write("a", "1"), "read": lambda: read("none"), "hidden": lambda: write(".b", "1")}[what]()
+    log("went on", what)
+    return "end_turn"
+`)
+	defer end(&s)
+	for c in ([?][2]string{{"write", "answer {}"}, {"read", "there is no such file"}, {"hidden", "no turn is running"}}) {
+		s.features.agent.after_ms = 60_000
+		say(&s, c[0])
+		till_true(&s, proc(s: ^Stage, _: string) -> bool {return talk(s).notice == "1 subagent at work"}, "the end of the turn")
+		tell(&s, "on")
+		till_true(&s, proc(s: ^Stage, _: string) -> bool {return s.features.agent.talks[0].filing != nil}, "a file at work")
+		s.features.agent.after_ms = 0
+		till_true(&s, proc(s: ^Stage, what: string) -> bool {return strings.contains(logged(s), what)}, fmt.tprintf("went on %q", c[0]))
+		has(&s, logged(&s), c[1])
+		till_true(&s, proc(s: ^Stage, _: string) -> bool {return talk(s).notice == ""}, "its end")
+		os.remove(fmt.tprintf("%s/on", s.own))
+	}
+	testing.expect_value(t, testkit.content(s.dir, "a"), "1")
+	testing.expect_value(t, testkit.content(s.dir, ".b"), "<none>")
+	testing.expect_value(t, len(s.features.agent.questions), 0)
 }
 
 @(test)

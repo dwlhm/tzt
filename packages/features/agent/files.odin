@@ -68,6 +68,9 @@ Unsaved :: struct {
 }
 
 @(private)
+NO_TURN :: "no turn is running"
+
+@(private)
 _ask_file :: proc(t: ^Talk, id: string, params: json.Object, write: bool) {
 	path, _ := params["path"].(json.String)
 	content, has_content := params["content"].(json.String)
@@ -81,7 +84,7 @@ _ask_file :: proc(t: ^Talk, id: string, params: json.Object, write: bool) {
 		_refuse(t, id, INVALID_PARAMS, "content is missing")
 		return
 	case !_at_work(t):
-		_refuse(t, id, CANCELLED, "no turn is running")
+		_refuse(t, id, CANCELLED, NO_TURN)
 		return
 	}
 	waiting := len(content)
@@ -153,6 +156,13 @@ _file_done :: proc(data: rawptr) {
 	shown := _clone_visible(f.real if f.real != "" else f.path, context.temp_allocator)
 	if f.cancelled || !_at_work(t) {
 		// It was refused when the turn ended, or was too far to stop.
+		if !f.cancelled { // the time between turns ran out, and nobody has said so
+			switch {
+			case f.code != 0:  _refuse(t, f.id, f.code, f.problem)
+			case f.ask != "": _refuse(t, f.id, CANCELLED, NO_TURN)
+			case:              _reply(t, f.id, f.result)
+			}
+		}
 		if f.write && f.code == 0 && f.ask == "" do _put_line(t, "* wrote %s:1", shown)
 		_free_file(f)
 		if turn != nil && turn.phase == .Settling do _take_snapshot(t)

@@ -107,8 +107,11 @@ def turn(text):
         ask("terminal/kill", terminalId=this)
         ask("terminal/wait_for_exit", terminalId=this)
         got = ask("terminal/output", terminalId=this)
-        size = len(got["output"].encode())
-        say(f"kept {997 <= size <= 1000} {got['truncated']} {got['exitStatus']['signal']} {set(got['output'].split(chr(10)[0])) <= {'', 'ünd', 'nd', 'd'}}\n")
+        first, *lines, last = got["output"].split("\n")
+        # It was stopped in the middle of a line, or of a character: that is one byte then.
+        size = len(got["output"].encode()) - (2 if last == "\ufffd" else 0)
+        whole = first in ("", "ünd", "nd", "d") and set(lines) == {"ünd"} and last in ("", "\ufffd", "ü", "ün", "ünd")
+        say(f"kept {997 <= size <= 1000} {got['truncated']} {got['exitStatus']['signal']} {whole}\n")
         ask("terminal/release", terminalId=this)
         return "end_turn"
     this = ask("terminal/create", command=f"echo one; printf '\\303'; sleep 0.05; printf '\\251\\033]0;tit'; sleep 0.05; printf 'le\\007!\\033(B\\n'; while [ ! -e {here}/go ]; do sleep 0.01; done; echo two; exec sleep 100")["terminalId"]
