@@ -124,6 +124,45 @@ refusals_change_nothing :: proc(t: ^testing.T) {
 	}
 }
 
+// The hidden number of a line means nothing in another listing, where it could
+// be that of another file.
+@(test)
+a_line_of_another_listing_is_refused :: proc(t: ^testing.T) {
+	for keys in ([]string{"yy", "dd", "\"ayy"}) {
+		k: testkit.Kit
+		dir := begin(t, &k, "foreign")
+		defer testkit.discard(dir)
+		defer testkit.stop(&k)
+		testkit.write(t, dir, "sub/x", "x")
+		testkit.press(&k, "gg\rG")
+		testing.expect_value(t, testkit.row(&k, 1), "  2 x")
+		testkit.press(&k, keys)
+		testkit.open(&k, dir)
+		testkit.press(&k, "\"ap" if keys[0] == '"' else "p")
+		testing.expect(t, strings.contains(testkit.text(&k), "\tx\n"), testkit.text(&k))
+		testkit.press(&k, ":w\r")
+		testing.expectf(t, k.e.message.error && strings.contains(k.e.message.text, "another listing"), "%s: %s", keys, k.e.message.text)
+		testkit.press(&k, "y")
+		testing.expect_value(t, names(dir), "a b c sub")
+		testing.expect_value(t, testkit.content(dir, "sub/x"), "x")
+	}
+}
+
+// Listed anew, a directory may give a number to another file.
+@(test)
+a_line_from_before_the_listing_was_closed_is_refused :: proc(t: ^testing.T) {
+	k: testkit.Kit
+	dir := begin(t, &k, "reopened")
+	defer testkit.discard(dir)
+	defer testkit.stop(&k)
+	testkit.press(&k, "Gyy:bd\r")
+	testkit.write(t, dir, "a0", "a0")
+	testkit.open(&k, dir)
+	testkit.press(&k, "Gpccnew\x1b:w\r")
+	testing.expect(t, k.e.message.error && strings.contains(k.e.message.text, "another listing"), k.e.message.text)
+	testing.expect_value(t, names(dir), "a a0 b c sub")
+}
+
 // Another program takes a name between the plan and the yes.
 @(test)
 a_failure_halfway_is_taken_back :: proc(t: ^testing.T) {

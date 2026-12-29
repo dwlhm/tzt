@@ -2,9 +2,11 @@ package directory
 
 // A directory as text, one name per line. Changing a name renames, copying a
 // line copies, removing one moves the entry to tzt's trash, and a new line
-// creates. A hidden number at the start of each line says which entry it is.
+// creates. A hidden mark at the start of each line, "/<listing>-<number><tab>",
+// says which entry it is, and of which listing: a line may be pasted anywhere.
 
 import "core:fmt"
+import "core:math/rand"
 import "core:path/filepath"
 import "core:slice"
 import "core:strconv"
@@ -33,6 +35,7 @@ File :: struct {
 // why a listing that is loaded again goes on with a copy of the state.
 @(private)
 State :: struct {
+	listing: u32, // by chance, so that no other has it, also in another tzt
 	entries: [dynamic]Entry,
 	stamp:   u64, // of the directory, from before it was listed
 }
@@ -53,7 +56,7 @@ add :: proc(e: ^editor.Editor) {
 @(private)
 carry :: proc(raw: rawptr) -> rawptr {
 	from := (^State)(raw)
-	state := new_clone(State{stamp = from.stamp})
+	state := new_clone(State{listing = from.listing, stamp = from.stamp})
 	reserve(&state.entries, len(from.entries))
 	for entry in from.entries {
 		copied := entry
@@ -71,15 +74,27 @@ forget :: proc(state: rawptr) {
 	free(s)
 }
 
-// margin hides "/12<tab>". No name starts with a slash.
+// margin hides the mark. No name starts with a slash.
 @(private)
 margin :: proc(line: []u8) -> int {
-	if len(line) == 0 || line[0] != '/' do return 0
-	for c, i in line[1:] {
-		if c == '\t' && i > 0 do return i + 2
-		if c < '0' || c > '9' do return 0
+	_, _, size := _mark(line)
+	return size
+}
+
+// _mark reads the mark at the start of line. size is 0 when there is none.
+@(private)
+_mark :: proc(line: []u8) -> (listing: u32, number, size: int) {
+	LISTING :: 8 // digits
+	NUMBER_MAX :: 10 // digits
+	if len(line) < LISTING + 2 || line[0] != '/' || line[LISTING + 1] != '-' do return
+	id, is_id := strconv.parse_u64_of_base(string(line[1:][:LISTING]), 16)
+	if !is_id do return
+	for c, i in line[LISTING + 2:] {
+		if c == '\t' && i > 0 do return u32(id), number, LISTING + 2 + i + 1
+		if c < '0' || c > '9' || i == NUMBER_MAX do break
+		number = number * 10 + int(c - '0')
 	}
-	return 0
+	return 0, 0, 0
 }
 
 @(private)
@@ -97,7 +112,7 @@ load :: proc(path: string, out: ^editor.Loaded) -> editor.Load_Status {
 	if posix.stat(disk.c_path(path), &info) != .OK || !posix.S_ISDIR(info.st_mode) do return .Not_Mine
 	state := (^State)(out.before)
 	out.before = nil
-	if state == nil do state = new(State)
+	if state == nil do state = new_clone(State{listing = rand.uint32()})
 	hidden: int
 	out.text, hidden, out.message = _list(state, path, &out.pool, replaced = out.again)
 	if out.message != "" {
@@ -155,7 +170,7 @@ _list :: proc(state: ^State, path: string, pool: ^rope.Pool, replaced := false) 
 	b := strings.builder_make(context.temp_allocator)
 	for i in shown {
 		entry := state.entries[i]
-		fmt.sbprintf(&b, "/%d\t%s%s\n", i + 1, entry.name, "/" if entry.directory else "")
+		fmt.sbprintf(&b, "/%08x-%d\t%s%s\n", state.listing, i + 1, entry.name, "/" if entry.directory else "")
 	}
 	return rope.from_bytes(pool, b.buf[:]), hidden, ""
 }
@@ -276,10 +291,11 @@ _plan :: proc(s: ^editor.Save, state: ^State) -> (steps: [dynamic]Step, problem:
 	steps = make([dynamic]Step)
 
 	for line in strings.split_lines_iterator(&text) {
-		start := margin(transmute([]u8)line)
+		listing, number, start := _mark(transmute([]u8)line)
 		name := strings.trim_suffix(line[start:], "/")
 		is_directory := len(name) < len(line) - start
 		if name == "" && !is_directory do continue
+		if start > 0 && listing != state.listing do return steps, fmt.tprintf("%s is a line of another listing: files are copied and moved only within one", name)
 		if problem = _name_problem(s.path, name); problem != "" do return
 		if taken[name] do return steps, fmt.tprintf("Two lines are named %s", name)
 		taken[name] = true
@@ -287,7 +303,6 @@ _plan :: proc(s: ^editor.Save, state: ^State) -> (steps: [dynamic]Step, problem:
 			append(&steps, Step{kind = .Create_Directory if is_directory else .Create, to = name})
 			continue
 		}
-		number, _ := strconv.parse_int(line[1:start - 1], 10)
 		if number < 1 || number > len(names) do return steps, fmt.tprintf("%s: unknown entry number", name)
 		if is_directory && !state.entries[number - 1].directory do return steps, fmt.tprintf("%s is not a directory", name)
 		append(&names[number - 1], name)

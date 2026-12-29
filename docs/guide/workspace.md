@@ -20,6 +20,8 @@ Tekan **`-`** di Normal mode untuk membuka folder tempat file saat ini berada.
 - **Copy:** duplikat baris (`yy` lalu `p`) dan beri nama baru.
 - **Hapus:** hapus barisnya (`dd`) — dipindahkan ke trash (`~/.local/state/tzt/trash`), bukan dihapus permanen.
 
+Copy dan rename hanya berlaku di dalam satu daftar. Baris dari folder lain, atau dari daftar yang sudah ditutup, ditolak saat `:w`.
+
 Kalau isi folder berubah dari luar, daftar yang belum kamu edit ikut diperbarui sendiri. Daftar yang sedang kamu edit tidak disentuh.
 
 ---
