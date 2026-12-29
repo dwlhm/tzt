@@ -277,7 +277,7 @@ with tempfile.TemporaryDirectory() as name:
     piped = subprocess.run([BINARY], stdin=subprocess.DEVNULL, capture_output=True)
     check(piped.returncode == 1 and b"needs a terminal" in piped.stderr, "without a terminal it says so")
     about = subprocess.run([BINARY, "--version"], stdin=subprocess.DEVNULL, capture_output=True, text=True)
-    check(about.returncode == 0 and re.fullmatch(r"tzt (dev|v\d\S*)\n", about.stdout), "but which version it is")
+    check(about.returncode == 0 and re.fullmatch(r"tzt (dev|v\d)\S*\n", about.stdout), "but which version it is")
 
     # Startup: from the new process to a frame with the file's text in it.
     starts, spawns = [], []

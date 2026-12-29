@@ -90,6 +90,7 @@ can do lives in `packages/features`, each a user of the same public API.
 `packages/host` is the only part that talks to the terminal. The rules and what
 checks them: [docs/laws.md](docs/laws.md).
 
+    ./dev.sh          build it and install it as tzt-dev, beside a release
     ./check.sh        everything, before a change is done
     ./test.sh         only the tests
 
