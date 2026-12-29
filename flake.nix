@@ -2,7 +2,7 @@
   description = "tzt: a text editor for the terminal";
 
   # term owns the toolchain and the text libraries; tzt pins one commit of it and copies neither.
-  inputs.term.url = "git+file:///Users/dwlhm/project/term?rev=a44ff9f57ff0d8637f335051db0a20fb132167e6";
+  inputs.term.url = "github:dwlhm/term/a44ff9f57ff0d8637f335051db0a20fb132167e6";
   inputs.nixpkgs.follows = "term/nixpkgs";
 
   outputs = { self, term, nixpkgs }:

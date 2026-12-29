@@ -32,16 +32,16 @@
       "locked": {
         "lastModified": 1798260457,
         "narHash": "sha256-rArPe1XLlsXqXnJumXKxbvCyTNT4Hx44dYYQ9ZMl4FU=",
-        "ref": "refs/heads/main",
+        "owner": "dwlhm",
+        "repo": "term",
         "rev": "a44ff9f57ff0d8637f335051db0a20fb132167e6",
-        "revCount": 954,
-        "type": "git",
-        "url": "file:///Users/dwlhm/project/term"
+        "type": "github"
       },
       "original": {
+        "owner": "dwlhm",
+        "repo": "term",
         "rev": "a44ff9f57ff0d8637f335051db0a20fb132167e6",
-        "type": "git",
-        "url": "file:///Users/dwlhm/project/term"
+        "type": "github"
       }
     }
   },
