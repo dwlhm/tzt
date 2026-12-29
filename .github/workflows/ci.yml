@@ -30,6 +30,8 @@ jobs:
         run: nix develop -c python3 scripts/laws.py --prove
       - name: Tests
         run: nix develop -c ./test.sh
+      - name: The installer
+        run: scripts/test_install.sh
       - name: Keep the logs of a failure
         if: failure()
         uses: actions/upload-artifact@v7

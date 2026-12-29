@@ -3,11 +3,17 @@
 A text editor for the terminal, written in Odin. Files, directories and
 everything else are text in the same kind of buffer, with the same undo.
 
-    ./build.sh build src/tzt -o:speed -out:build/tzt
-    build/tzt [file or directory]
+For Macs with Apple silicon. This installs the latest release, or updates to it
+([more about it](docs/guide/install.md)):
 
-Nix provides the tools; the scripts enter the dev shell on their own. Releases have
-it built, for Macs with Apple silicon: [docs/guide/install.md](docs/guide/install.md).
+    curl -fsSL https://raw.githubusercontent.com/dwlhm/tzt/main/install.sh | sh
+    tzt [file or directory]
+
+The documentation is also a website: <https://dwlhm.github.io/tzt/>.
+
+To build it, Nix provides the tools; the scripts enter the dev shell on their own:
+
+    ./build.sh build src/tzt -o:speed -out:build/tzt
 
 ## Using it
 

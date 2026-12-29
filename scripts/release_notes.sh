@@ -8,7 +8,6 @@ git rev-parse --verify --quiet "refs/tags/$tag" >/dev/null || {
 	echo "release_notes.sh: there is no tag \"$tag\"" >&2
 	exit 2
 }
-name=tzt-$tag-macos-arm64
 
 # section writes the commits of one type, or nothing when there are none.
 section() {
@@ -29,13 +28,9 @@ cat <<END
 For a Mac with Apple silicon and macOS 14 or later:
 
 \`\`\`sh
-shasum -a 256 -c SHA256SUMS.txt
-tar -xzf $name.tar.gz
-xattr -d com.apple.quarantine $name/tzt 2>/dev/null
-sudo mkdir -p /usr/local/bin
-sudo install $name/tzt /usr/local/bin/
+curl -fsSL https://raw.githubusercontent.com/dwlhm/tzt/main/install.sh | sh -s -- $tag
 \`\`\`
 
-tzt is not notarized by Apple. A browser marks what it downloads, and macOS
-refuses to run a marked program like that; \`xattr\` takes the mark away.
+Without the version it takes the latest release. By hand, or to build it:
+https://dwlhm.github.io/tzt/guide/install/
 END

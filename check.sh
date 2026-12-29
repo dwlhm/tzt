@@ -7,6 +7,7 @@ failed=0
 nice -n 10 python3 scripts/laws.py || failed=1
 nice -n 10 python3 scripts/laws.py --prove || failed=1
 nice -n 10 ./test.sh || failed=1
+nice -n 10 scripts/test_install.sh || failed=1
 # Last and at normal priority: e2e measures time.
 nice -n 10 ./build.sh build src/tzt -o:speed -out:build/tzt && python3 scripts/e2e.py build/tzt || failed=1
 exit $failed

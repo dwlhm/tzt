@@ -12,10 +12,30 @@ These are optional, and only needed for what they are named after:
 | A language server, such as `gopls` or `rust-analyzer` | Completion, definitions, errors, formatting |
 | A coding agent that speaks the Agent Client Protocol | `:agent` |
 
-## Download
+## Install or update
 
-Each [release](https://github.com/dwlhm/tzt/releases) has one archive and
-`SHA256SUMS.txt`. Download both, and in their directory:
+```sh
+curl -fsSL https://raw.githubusercontent.com/dwlhm/tzt/main/install.sh | sh
+```
+
+This downloads the latest release, checks it, and puts `tzt` in `~/.local/bin`. It
+says so if your shell does not look there yet. Run the same line again to update;
+a tzt that is open stays as it is until you start it anew.
+
+For another directory, or a certain version (also an older one or a prerelease):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dwlhm/tzt/main/install.sh | TZT_DIR=~/bin sh
+curl -fsSL https://raw.githubusercontent.com/dwlhm/tzt/main/install.sh | sh -s -- v0.1.0
+```
+
+`tzt --version` tells which one you have. To remove tzt, delete the file that
+`which tzt` names; what it keeps is in `~/.config/tzt` and `~/.local/state/tzt`.
+
+## Download by hand
+
+The [latest release](https://github.com/dwlhm/tzt/releases/latest) has one archive
+and `SHA256SUMS.txt`. Download both, and in their directory:
 
 ```sh
 shasum -a 256 -c SHA256SUMS.txt
@@ -28,9 +48,6 @@ sudo install tzt-*-macos-arm64/tzt /usr/local/bin/
 tzt is not notarized by Apple. A browser marks what it downloads, and macOS
 refuses to run a marked program like that; `xattr` takes the mark away. It says
 `No such xattr` when there was none, which is fine.
-
-`tzt --version` tells which one you have. To remove tzt, delete that file; what it
-keeps is in `~/.config/tzt` and `~/.local/state/tzt`.
 
 ## Build
 
